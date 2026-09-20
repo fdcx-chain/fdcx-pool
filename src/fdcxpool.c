@@ -1667,15 +1667,9 @@ static struct option long_options[] = {
 	{"log-shares",	no_argument,		0,	'L'},
 	{"loglevel",	required_argument,	0,	'l'},
 	{"name",	required_argument,	0,	'n'},
-	{"node",	no_argument,		0,	'N'},
-	{"passthrough",	no_argument,		0,	'P'},
-	{"proxy",	no_argument,		0,	'p'},
 	{"quiet",	no_argument,		0,	'q'},
-	{"redirector",	no_argument,		0,	'R'},
 	{"sockdir",	required_argument,	0,	's'},
 	{"testconfig",	no_argument,		0,	'T'},
-	{"trusted",	no_argument,		0,	't'},
-	{"userproxy",	no_argument,		0,	'u'},
 	{0, 0, 0, 0}
 };
 
@@ -1719,47 +1713,6 @@ static int port_from_serverurl(const char *serverurl)
  * log since the point is to diff two binaries' interpretation of the same
  * config file, so the format is one stable "key = value" line per setting.
  */
-/*
- * Job Declaration client config sanity. A "jds" entry
- * needs an SV2 mining URL on the same entry, a mining IPC socket for local
- * templates, and an IPC-capable build. Fail here rather than discovering it
- * as a dead JD path at runtime.
- *
- * Whether the mining URL really is SV2 (valid base58check authority key) is
- * settled by the generator's proxy_parse_sv2_url(); only an explicitly SV1
- * scheme can be rejected this early.
- */
-static void validate_jd_config(void)
-{
-	int i;
-
-	if (!fdcxpool.proxyjds)
-		return;
-	for (i = 0; i < fdcxpool.proxies; i++) {
-		const char *url = fdcxpool.proxyurl[i];
-
-		if (!fdcxpool.proxyjds[i])
-			continue;
-		if (!fdcxpool.proxy) {
-			quit(1, "proxy[%d] has a jds entry but %s is not running as a proxy",
-			     i, fdcxpool.name);
-		}
-		quit(1, "proxy[%d] has a jds entry but this build has no mining IPC support "
-		     "(configure could not find capnp-rpc)", i);
-		if (!url)
-			quit(1, "proxy[%d] has a jds entry but no url", i);
-		if (!strncasecmp(url, "stratum+tcp://", 14) || !strncasecmp(url, "stratum://", 10)) {
-			quit(1, "proxy[%d] jds requires an SV2 (stratum2+tcp://) url, not %s",
-			     i, url);
-		}
-		if (!fdcxpool.ipcmining) {
-			quit(1, "proxy[%d] has a jds entry but no ipcmining socket is configured; "
-			     "job declaration builds templates from the Bitcoin Core mining IPC",
-			     i);
-		}
-	}
-}
-
 static void report_config(void)
 {
 	int i;
@@ -1847,7 +1800,6 @@ int main(int argc, char **argv)
 	struct sigaction handler;
 	int c, ret, i = 0, j;
 	char buf[512] = {};
-	char *appname;
 
 	/* Make significant floating point errors fatal to avoid subtle bugs being missed */
 	feenableexcept(FE_DIVBYZERO | FE_INVALID);
@@ -1860,15 +1812,9 @@ int main(int argc, char **argv)
 		fdcxpool.initial_args[fdcxpool.args] = strdup(argv[fdcxpool.args]);
 	fdcxpool.initial_args[fdcxpool.args] = NULL;
 
-	appname = basename(argv[0]);
-	if (!strcmp(appname, "fdcxproxy"))
-		fdcxpool.proxy = true;
-
-	while ((c = getopt_long(argc, argv, "Bc:Dd:g:HhkLl:Nn:PpqRS:s:Ttu", long_options, &i)) != -1) {
+	while ((c = getopt_long(argc, argv, "Bc:Dd:g:Hhkl:Ln:qS:s:T", long_options, &i)) != -1) {
 		switch (c) {
 			case 'B':
-				if (fdcxpool.proxy)
-					quit(1, "Cannot set both proxy and btcsolo mode");
 				fdcxpool.btcsolo = true;
 				break;
 			case 'c':
@@ -1914,31 +1860,11 @@ int main(int argc, char **argv)
 					     LOG_EMERG, LOG_DEBUG, fdcxpool.loglevel);
 				}
 				break;
-			case 'N':
-				if (fdcxpool.proxy || fdcxpool.redirector || fdcxpool.userproxy || fdcxpool.passthrough)
-					quit(1, "Cannot set another proxy type or redirector and node mode");
-				fdcxpool.proxy = fdcxpool.passthrough = fdcxpool.node = true;
-				break;
 			case 'n':
 				fdcxpool.name = optarg;
 				break;
-			case 'P':
-				if (fdcxpool.proxy || fdcxpool.redirector || fdcxpool.userproxy || fdcxpool.node)
-					quit(1, "Cannot set another proxy type or redirector and passthrough mode");
-				fdcxpool.proxy = fdcxpool.passthrough = true;
-				break;
-			case 'p':
-				if (fdcxpool.passthrough || fdcxpool.redirector || fdcxpool.userproxy || fdcxpool.node)
-					quit(1, "Cannot set another proxy type or redirector and proxy mode");
-				fdcxpool.proxy = true;
-				break;
 			case 'q':
 				fdcxpool.quiet = true;
-				break;
-			case 'R':
-				if (fdcxpool.proxy || fdcxpool.passthrough || fdcxpool.userproxy || fdcxpool.node)
-					quit(1, "Cannot set a proxy type or passthrough and redirector modes");
-				fdcxpool.proxy = fdcxpool.passthrough = fdcxpool.redirector = true;
 				break;
 			case 's':
 				fdcxpool.socket_dir = strdup(optarg);
@@ -1948,30 +1874,11 @@ int main(int argc, char **argv)
 				/* Make the config aborts that pass status 0 fail */
 				quit_zero_is_failure = true;
 				break;
-			case 't':
-				if (fdcxpool.proxy)
-					quit(1, "Cannot set a proxy type and trusted remote mode");
-				fdcxpool.remote = true;
-				break;
-			case 'u':
-				if (fdcxpool.proxy || fdcxpool.redirector || fdcxpool.passthrough || fdcxpool.node)
-					quit(1, "Cannot set both userproxy and another proxy type or redirector");
-				fdcxpool.userproxy = fdcxpool.proxy = true;
-				break;
 		}
 	}
 
 	if (!fdcxpool.name) {
-		if (fdcxpool.node)
-			fdcxpool.name = "fdcxnode";
-		else if (fdcxpool.redirector)
-			fdcxpool.name = "fdcxredirector";
-		else if (fdcxpool.passthrough)
-			fdcxpool.name = "fdcxpassthrough";
-		else if (fdcxpool.proxy)
-			fdcxpool.name = "fdcxproxy";
-		else
-			fdcxpool.name = "fdcxpool";
+		fdcxpool.name = "fdcxpool";
 	}
 	snprintf(buf, 15, "%s", fdcxpool.name);
 	prctl(PR_SET_NAME, buf, 0, 0, 0);
@@ -2093,11 +2000,6 @@ int main(int argc, char **argv)
 			   i, fdcxpool.serverurl[i] ? fdcxpool.serverurl[i] : "(null)",
 			   kind);
 	}
-	if (fdcxpool.proxy && !fdcxpool.proxies)
-		quit(0, "No proxy entries found in config file %s", fdcxpool.config);
-	validate_jd_config();
-	if (fdcxpool.redirector && !fdcxpool.redirecturls)
-		quit(0, "No redirect entries found in config file %s", fdcxpool.config);
 	if (!fdcxpool.zmqblock)
 		fdcxpool.zmqblock = "tcp://127.0.0.1:28332";
 

@@ -32,7 +32,3 @@ notifier_LDADD = libfdcxpool.a
 
 install-exec-hook:
 	setcap CAP_NET_BIND_SERVICE=+eip $(bindir)/fdcxpool
-	$(LN_S) -f fdcxpool $(DESTDIR)$(bindir)/fdcxproxy
-
-uninstall-local:
-	rm -f $(bindir)/fdcxproxy

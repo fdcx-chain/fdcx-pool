@@ -44,8 +44,8 @@ The key line is `../configure` run **from inside `build/`** — that's what make
 under `build/` instead of in `src/`. Running `./configure` from the source root builds in-tree.
 
 Binaries land in **`build/src/`**: `fdcxpool` (the pool/stratum server), `fdcxmsg` (admin socket
-client), `notifier`. `make install` also drops an `fdcxproxy` symlink for proxy mode. (A plain
-in-tree `./configure && make` from the source root still works but drops binaries in `src/`.)
+client), `notifier`. (A plain in-tree `./configure && make` from the source root still works but
+drops binaries in `src/`.)
 
 ## Configure + run (testnet)
 
