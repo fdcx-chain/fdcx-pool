@@ -3,9 +3,7 @@ ACLOCAL_AMFLAGS = -I m4
 AM_CPPFLAGS = -I$(top_srcdir)/../fdcx-hash
 
 noinst_LIBRARIES = libfdcxpool.a
-# Portable C SHA-256 (sha2.c). The optimized x86 asm (sha256_code_release, yasm) and SHA-NI
-# intrinsic paths were dropped: sha256 here only builds merkle roots / coinbase txids, not the
-# PoW (FDCXHash), so the speedup was negligible for FDCX and it removes the yasm build dep.
+# Portable C SHA-256 (sha2.c) — builds merkle roots / coinbase txids, not the PoW (FDCXHash).
 libfdcxpool_a_SOURCES = libfdcxpool.c sha2.c
 
 bin_PROGRAMS = fdcxpool fdcxmsg notifier

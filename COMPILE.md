@@ -18,10 +18,8 @@ sudo apt install build-essential autoconf automake libtool pkg-config \
 - **libzmq3-dev** — optional, for `zmqblock` fast block notifications from `fdcxd`.
 
 The pool talks to `fdcxd` via **`getblocktemplate`/`submitblock` RPC** (+ optional ZMQ
-block-notify). **Stripped-down for the V1 launch:** Stratum V2 (its `sv2_*` sources + vendored
-`src/secp256k1` + libsodium), the Cap'n Proto **mining-IPC** bridge (`ipc/mining/` + libcapnp),
-and the optimized SHA-256 asm (yasm) are all removed. To bring any of them back you'd re-add
-the sources + the `configure.ac`/`Makefile.am` wiring + the dep.
+block-notify), serves miners over **Stratum V1**, and hashes shares with **FDCXHash** (built from
+`src/fdcx-hash`). SHA-256 is portable C, used only for merkle roots / coinbase txids.
 
 ## Build
 

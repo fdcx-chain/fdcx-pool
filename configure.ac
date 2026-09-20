@@ -62,21 +62,14 @@ AC_CHECK_HEADERS(gsl/gsl_math.h gsl/gsl_cdf.h)
 AC_CHECK_HEADERS(openssl/x509.h openssl/hmac.h)
 AC_CHECK_HEADERS(zmq.h)
 
-# SHA-256 is portable C (sha2.c). The optimized x86 asm (yasm) + SHA-NI paths were dropped:
-# sha256 only builds merkle/coinbase here (not the PoW), so the speedup was negligible for FDCX.
-
-
+# SHA-256 is portable C (sha2.c); it builds merkle roots / coinbase txids here, not the PoW.
 
 AC_SEARCH_LIBS(clock_nanosleep, rt, , echo "Error: Required library rt not found." && exit 1)
 AC_SEARCH_LIBS(exp, m, , echo "Error: Required library math not found." && exit 1)
 AC_SEARCH_LIBS(pthread_mutex_trylock, pthread, , echo "Error: Required library pthreads not found." && exit 1)
 AC_SEARCH_LIBS(zmq_socket, zmq, ZMQ=yes, ZMQ=no)
 
-dnl Cap'n Proto mining-IPC (ipc/mining) removed — FDCX launches V1 only and talks to fdcxd
-dnl via getblocktemplate RPC (+ optional ZMQ block-notify), not Bitcoin Core's mining IPC.
-
-dnl Stratum V2 removed — FDCX launches Stratum V1 only. (Dropped with the vendored
-dnl src/secp256k1 + libsodium deps; re-add here if SV2 is ever pursued.)
+dnl The pool builds block templates from fdcxd via getblocktemplate RPC (+ optional ZMQ block-notify).
 
 AC_CONFIG_FILES([Makefile src/Makefile test/Makefile])
 
@@ -88,8 +81,6 @@ echo
 echo "Compilation............: make (or gmake)"
 echo "  SHA-256..............: portable C (sha2.c)"
 echo "  ZMQ..................: $ZMQ"
-echo "  IPC (mining Cap'n)...: removed (V1 only)"
-echo "  SV2 (Stratum V2).....: removed (V1 only)"
 echo "  CPPFLAGS.............: $CPPFLAGS"
 echo "  CFLAGS...............: $CFLAGS"
 echo "  CXXFLAGS.............: $CXXFLAGS"
