@@ -2106,7 +2106,7 @@ int main(int argc, char **argv)
 	fdcxpool.initial_args[fdcxpool.args] = NULL;
 
 	appname = basename(argv[0]);
-	if (!strcmp(appname, "ckproxy"))
+	if (!strcmp(appname, "fdcxproxy"))
 		fdcxpool.proxy = true;
 
 	while ((c = getopt_long(argc, argv, "Bc:Dd:g:HhkLl:Nn:PpqRS:s:Ttu", long_options, &i)) != -1) {

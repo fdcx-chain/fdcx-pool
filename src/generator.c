@@ -2805,7 +2805,7 @@ static bool sv2_proxy_setup(proxy_instance_t *proxi, connsock_t *cs)
 		sc.flags |= SV2_FLAG_REQUIRES_WORK_SELECTION;
 	snprintf(sc.endpoint_host, sizeof(sc.endpoint_host), "%s", cs->url ? cs->url : "");
 	sc.endpoint_port = cs->port ? atoi(cs->port) : 0;
-	snprintf(sc.vendor, sizeof(sc.vendor), "ckproxy");
+	snprintf(sc.vendor, sizeof(sc.vendor), "fdcxproxy");
 	snprintf(sc.firmware, sizeof(sc.firmware), "%s", PACKAGE"/"VERSION);
 	if (!sv2_encode_setup_connection(buf, sizeof(buf), &plen, &sc) ||
 	    !sv2_proxy_send(proxi, cs, SV2_MSG_SETUP_CONNECTION, false, buf, plen)) {

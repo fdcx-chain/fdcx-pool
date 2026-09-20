@@ -57,6 +57,31 @@ Miners connect with:
 fdcxminer -P stratum+tcp://<tfdcx address>@<pool host>:13330
 ```
 
+## Run as a systemd service
+
+A sample unit is shipped: **[`fdcxpool.service`](fdcxpool.service)** (no install script — build
+per above, then use the unit). It mirrors the fdcxd deployment: a **dedicated `fdcxpool` user**
+with its own **home dir**, and everything the pool owns lives under it — nothing in `/etc`:
+
+```
+/home/fdcxpool/fdcxpool.conf     config
+/home/fdcxpool/logs/             data: ckpool.log, users/, workers/, pool/, share logs  ("logdir")
+/home/fdcxpool/run/              control sockets + SV2 keys  (-s; must be permanent, never /tmp)
+```
+
+```bash
+sudo useradd -r -m -d /home/fdcxpool -s /usr/sbin/nologin fdcxpool
+sudo -u fdcxpool cp my.conf /home/fdcxpool/fdcxpool.conf       # config with real creds
+sudo -u fdcxpool mkdir -p /home/fdcxpool/logs /home/fdcxpool/run
+sudo cp fdcxpool.service /etc/systemd/system/
+sudo systemctl enable --now fdcxpool                          # journalctl -u fdcxpool -f
+```
+
+The unit sets `WorkingDirectory=/home/fdcxpool`, so the config's `"logdir" : "logs"` resolves
+to `/home/fdcxpool/logs`, and `-s /home/fdcxpool/run/` keeps the sockets + SV2 keys permanent.
+It starts after `fdcxd.service` when the node is on the same box; add `-B` to `ExecStart` for
+solo mode; point `-c` at a testnet config to run testnet.
+
 ## KAT (recommended before trusting shares)
 
 Verify the pool's PoW shim matches the node byte-for-byte (build cmd in the file header):

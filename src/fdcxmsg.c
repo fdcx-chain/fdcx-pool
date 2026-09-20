@@ -355,7 +355,7 @@ int main(int argc, char **argv)
 	trail_slash(&socket_dir);
 	if (!name) {
 		if (proxy)
-			name = strdup("ckproxy");
+			name = strdup("fdcxproxy");
 		else
 			name = strdup("fdcxpool");
 	}

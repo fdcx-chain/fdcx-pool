@@ -32,8 +32,10 @@ config.h
 mkinstalldirs
 
 *.swp
-src/ckpool
-src/ckpmsg
+src/fdcxpool
+src/fdcxmsg
+src/notifier
+src/fdcxproxy
 ltmain.sh
 
 *.m4

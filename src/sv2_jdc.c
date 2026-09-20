@@ -1012,7 +1012,7 @@ static bool sess_setup(void)
 	sc.flags = SV2_JD_FLAG_DECLARE_TX_DATA;
 	snprintf(sc.endpoint_host, sizeof(sc.endpoint_host), "%s", sess.host);
 	sc.endpoint_port = (uint16_t)atoi(sess.port);
-	snprintf(sc.vendor, sizeof(sc.vendor), "ckproxy");
+	snprintf(sc.vendor, sizeof(sc.vendor), "fdcxproxy");
 	snprintf(sc.firmware, sizeof(sc.firmware), "%s", PACKAGE"/"VERSION);
 	if (!sv2_encode_setup_connection(buf, sizeof(buf), &plen, &sc) ||
 	    !sess_send(SV2_MSG_SETUP_CONNECTION, buf, plen)) {
