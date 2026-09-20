@@ -326,7 +326,7 @@ static server_instance_t *live_server(gdata_t *gdata)
 	connsock_t *cs;
 	int i;
 
-	LOGDEBUG("Attempting to connect to bitcoind");
+	LOGDEBUG("Attempting to connect to fdcxd");
 retry:
 	/* First find a server that is already flagged alive if possible
 	 * without blocking on server_alive() */
@@ -349,7 +349,7 @@ retry:
 			goto living;
 		}
 	}
-	LOGWARNING("CRITICAL: No bitcoinds active!");
+	LOGWARNING("CRITICAL: No fdcxd nodes active!");
 	sleep(5);
 	goto retry;
 living:
@@ -454,9 +454,9 @@ reconnect:
 
 	cs = &si->cs;
 	if (!old_si)
-		LOGWARNING("Connected to bitcoind: %s:%s", cs->url, cs->port);
+		LOGWARNING("Connected to fdcxd: %s:%s", cs->url, cs->port);
 	else if (si != old_si)
-		LOGWARNING("Failed over to bitcoind: %s:%s", cs->url, cs->port);
+		LOGWARNING("Failed over to fdcxd: %s:%s", cs->url, cs->port);
 
 retry:
 	clear_unix_msg(&umsg);
@@ -466,7 +466,7 @@ retry:
 	} while (!umsg);
 
 	if (unlikely(!si->alive)) {
-		LOGWARNING("%s:%s Bitcoind socket invalidated, will attempt failover", cs->url, cs->port);
+		LOGWARNING("%s:%s fdcxd socket invalidated, will attempt failover", cs->url, cs->port);
 		goto reconnect;
 	}
 
@@ -5448,9 +5448,9 @@ reconnect:
 			goto out;
 		cs = &si->cs;
 		if (!old_si)
-			LOGWARNING("Connected to bitcoind: %s:%s", cs->url, cs->port);
+			LOGWARNING("Connected to fdcxd: %s:%s", cs->url, cs->port);
 		else if (si != old_si)
-			LOGWARNING("Failed over to bitcoind: %s:%s", cs->url, cs->port);
+			LOGWARNING("Failed over to fdcxd: %s:%s", cs->url, cs->port);
 	}
 
 	/* This does not necessarily mean we reconnect, but a change has

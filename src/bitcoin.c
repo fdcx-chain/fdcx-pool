@@ -68,7 +68,7 @@ bool validate_address(connsock_t *cs, const char *address, bool *script, bool *s
 		goto out;
 	}
 	if (!yyjson_is_true(valid_val)) {
-		LOGDEBUG("Bitcoin address %s is NOT valid", address);
+		LOGDEBUG("FDCX address %s is NOT valid", address);
 		goto out;
 	}
 	ret = true;
@@ -77,7 +77,7 @@ bool validate_address(connsock_t *cs, const char *address, bool *script, bool *s
 		/* All recent bitcoinds with wallet support built in should
 		 * support this, if not, look for addresses the braindead way
 		 * to tell if it's a script address. */
-		LOGDEBUG("No isscript support from bitcoind");
+		LOGDEBUG("No isscript support from fdcxd");
 		if (address[0] == '3' || address[0] == '2')
 			*script = true;
 		/* Now look to see this isn't a bech32: We can't support
@@ -91,7 +91,7 @@ bool validate_address(connsock_t *cs, const char *address, bool *script, bool *s
 	if (unlikely(!tmp_val))
 		goto out;
 	*segwit = yyjson_is_true(tmp_val);
-	LOGDEBUG("Bitcoin address %s IS valid%s%s", address, *script ? " script" : "",
+	LOGDEBUG("FDCX address %s IS valid%s%s", address, *script ? " script" : "",
 		 *segwit ? " segwit" : "");
 out:
 	if (doc)

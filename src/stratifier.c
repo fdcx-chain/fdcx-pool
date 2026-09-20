@@ -9203,7 +9203,7 @@ static void parse_instance_msg(sdata_t *sdata, smsg_t *msg, stratum_instance_t *
 	while (unlikely(!ckpool.proxy && !sdata->current_workbase)) {
 		cksleep_ms(100);
 		if (!(++delays % 50))
-			LOGWARNING("%d Second delay waiting for bitcoind at startup", delays / 10);
+			LOGWARNING("%d Second delay waiting for fdcxd at startup", delays / 10);
 	}
 
 	parse_method(sdata, client, client_id, id_val, method, params);
@@ -10468,7 +10468,7 @@ static void *ipcnotify(void __maybe_unused *arg)
 		sleep(5);
 	}
 	ckpool.btc_mining_ctx = ctx;
-	LOGWARNING("Connected to bitcoind mining IPC %s", ckpool.ipcmining);
+	LOGWARNING("Connected to fdcxd mining IPC %s", ckpool.ipcmining);
 
 	/* Establish the initial tip, retrying while mining is not yet ready
 	 * (e.g. the node is still completing initial block download). */
@@ -10572,7 +10572,7 @@ void *stratifier(void *arg)
 
 	if (!ckpool.proxy) {
 		if (!generator_checkaddr(ckpool.btcaddress, &ckpool.script, &ckpool.segwit)) {
-			LOGEMERG("Fatal: btcaddress invalid according to bitcoind");
+			LOGEMERG("Fatal: btcaddress invalid according to fdcxd");
 			goto out;
 		}
 
@@ -10649,7 +10649,7 @@ void *stratifier(void *arg)
 		 * notifications when a socket is configured and present,
 		 * falling back to ZMQ otherwise. */
 		if (ckpool.ipcmining && !access(ckpool.ipcmining, F_OK)) {
-			LOGNOTICE("Using bitcoind mining IPC %s for block notifications",
+			LOGNOTICE("Using fdcxd mining IPC %s for block notifications",
 				  ckpool.ipcmining);
 			create_pthread(&pth_zmqnotify, ipcnotify, NULL);
 		} else

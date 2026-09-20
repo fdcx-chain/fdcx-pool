@@ -2143,7 +2143,7 @@ static void *jdc_tipwaiter(void __maybe_unused *arg)
 		sleep(5);
 	}
 	jdc_tip_ctx = ctx;
-	LOGWARNING("JDC connected to bitcoind mining IPC %s", ckpool.ipcmining);
+	LOGWARNING("JDC connected to fdcxd mining IPC %s", ckpool.ipcmining);
 
 	while (mining_ipc_get_tip(ctx, &tip)) {
 		if (ckpool.shutdown)
