@@ -2215,7 +2215,6 @@ share_diff(char *coinbase, const uchar *enonce1bin, const workbase_t *wb, const 
 {
 	unsigned char merkle_root[32], merkle_sha[64];
 	uint32_t *data32, *swap32, benonce32;
-	uchar hash1[32];
 	char data[80];
 	int i;
 
@@ -2542,8 +2541,6 @@ static void submit_node_block(sdata_t *sdata, yyjson_mut_val *val)
 	/* cblen is the full assembled coinbase which is bounded by its two
 	 * components, so reject anything larger as corrupt or malicious */
 	if (coinbasehex && swaphex && cblen > 0 && cblen <= 2 * MAX_COINBASE_LEN) {
-		uchar hash1[32];
-
 		coinbase = alloca(cblen);
 		/* Reject corrupt hex rather than hashing uninitialised
 		 * alloca tails into a submitted block. */
@@ -6805,7 +6802,7 @@ static double submission_diff(sdata_t *sdata, const stratum_instance_t *client, 
 	unsigned char merkle_root[32], merkle_sha[64];
 	uint32_t *data32, *swap32, benonce32;
 	char *coinbase, data[80];
-	uchar swap[80], hash1[32];
+	uchar swap[80];
 	int cblen, i, cb2len;
 	uchar *coinb2bin;
 	double ret;
@@ -8841,7 +8838,7 @@ static void parse_remote_block(sdata_t *sdata, yyjson_mut_doc *doc, yyjson_mut_v
 	if (unlikely(!wb))
 		LOGWARNING("Inadequate data locally to attempt submit of remote block");
 	else {
-		uchar swap[80], hash[32], hash1[32], flip32[32];
+		uchar swap[80], hash[32], flip32[32];
 		char *coinbase = alloca(cblen), *gbt_block;
 		char blockhash[68];
 
