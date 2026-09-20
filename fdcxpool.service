@@ -12,7 +12,7 @@ WorkingDirectory=/home/fdcxpool
 # Everything the pool owns lives under its home (mirrors fdcxd's /home/fdcx/.fdcx):
 #   config  /home/fdcxpool/fdcxpool.conf
 #   data    /home/fdcxpool/logs/   (ckpool.log, users/, workers/, pool/, share logs)  <- "logdir"
-#   sockets /home/fdcxpool/run/    (control sockets + SV2 keys)  <- -s; NEVER /tmp for a service
+#   sockets /home/fdcxpool/run/    (control sockets)  <- -s; keep off the default /tmp
 # Pool mode: whole block reward -> fdcxaddress in the config. Add -B for solo mode.
 # Point -c at a testnet config to run testnet.
 ExecStart=/usr/local/bin/fdcxpool -c /home/fdcxpool/fdcxpool.conf -s /home/fdcxpool/run/

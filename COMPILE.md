@@ -10,16 +10,18 @@ the build box for testing. It does not need a GPU.
 
 ```bash
 sudo apt install build-essential autoconf automake libtool pkg-config \
-                 yasm libzmq3-dev cmake libsodium-dev
+                 libzmq3-dev cmake
 ```
 
 - **cmake** — required: `src/fdcx-hash` (FDCXHash, the PoW) is built as a static lib via its
   own CMake and linked in (single source of truth with the node).
-- **yasm** — optional, enables the SHA-256 x86/ARM assembly paths (faster merkle/coinbase).
 - **libzmq3-dev** — optional, for `zmqblock` fast block notifications from `fdcxd`.
-- **libsodium-dev** — optional, only for Stratum V2 (also needs the vendored `src/secp256k1`,
-  which is built in-tree automatically). SV2 is off unless both are present; V1 is the launch path.
 - **libcapnp-dev** — optional, for the Bitcoin Core mining-IPC interface (falls back to ZMQ/poll).
+
+**Stratum V1 only** — Stratum V2 has been removed (its `sv2_*` sources, the vendored
+`src/secp256k1`, and the libsodium/yasm-adjacent build wiring are all gone). To pursue SV2
+later it would need to be re-added: re-vendor secp256k1 (ellswift+schnorrsig), install
+`libsodium-dev`, restore the `sv2_*` sources + `HAVE_SV2` wiring.
 
 ## Build
 
@@ -41,8 +43,6 @@ configure summary prints which optional features (YASM / ZMQ / IPC / SV2) were e
 Binaries land in **`build/src/`**: `fdcxpool` (the pool/stratum server), `fdcxmsg` (admin socket
 client), `notifier`. `make install` also drops an `fdcxproxy` symlink for proxy mode. (A plain
 in-tree `./configure && make` from the source root still works but drops binaries in `src/`.)
-
-To force-disable Stratum V2 even when its deps are present: `../configure --disable-sv2`.
 
 ## Configure + run (testnet)
 
@@ -73,7 +73,7 @@ with its own **home dir**, and everything the pool owns lives under it — nothi
 ```
 /home/fdcxpool/fdcxpool.conf     config
 /home/fdcxpool/logs/             data: ckpool.log, users/, workers/, pool/, share logs  ("logdir")
-/home/fdcxpool/run/              control sockets + SV2 keys  (-s; must be permanent, never /tmp)
+/home/fdcxpool/run/              control sockets  (-s; keep under the home, not the default /tmp)
 ```
 
 ```bash
@@ -85,7 +85,7 @@ sudo systemctl enable --now fdcxpool                          # journalctl -u fd
 ```
 
 The unit sets `WorkingDirectory=/home/fdcxpool`, so the config's `"logdir" : "logs"` resolves
-to `/home/fdcxpool/logs`, and `-s /home/fdcxpool/run/` keeps the sockets + SV2 keys permanent.
+to `/home/fdcxpool/logs`, and `-s /home/fdcxpool/run/` keeps the control sockets off `/tmp`.
 It starts after `fdcxd.service` when the node is on the same box; add `-B` to `ExecStart` for
 solo mode; point `-c` at a testnet config to run testnet.
 

@@ -30,9 +30,6 @@
 #include "generator.h"
 #include "stratifier.h"
 #include "connector.h"
-#ifdef HAVE_SV2
-#include "sv2_jdc.h"
-#endif
 
 fdcxpool_t fdcxpool;
 static volatile sig_atomic_t fdcxpool_shutdown;
@@ -1440,10 +1437,6 @@ static bool parse_serverurls(yyjson_val *arr_val)
 	fdcxpool.nodeserver = ckzalloc(sizeof(bool) * arr_size);
 	fdcxpool.trusted = ckzalloc(sizeof(bool) * arr_size);
 	fdcxpool.passthroughserver = ckzalloc(sizeof(bool) * arr_size);
-#ifdef HAVE_SV2
-	fdcxpool.server_sv2 = ckzalloc(sizeof(bool) * arr_size);
-	fdcxpool.server_sv2_jd = ckzalloc(sizeof(bool) * arr_size);
-#endif
 	for (i = 0; i < arr_size; i++) {
 		yyjson_val *val = yyjson_arr_get(arr_val, i);
 
@@ -1455,176 +1448,6 @@ out:
 	return ret;
 }
 
-#ifdef HAVE_SV2
-/* Parse an array of URL strings into *urls / *nurls (like serverurl). */
-static bool parse_sv2_urllist(yyjson_val *arr_val, char ***urls, int *nurls,
-			     const char *name)
-{
-	int arr_size, i;
-
-	if (!arr_val)
-		return false;
-	if (!yyjson_is_arr(arr_val)) {
-		LOGINFO("Unable to parse %s entries as an array", name);
-		return false;
-	}
-	arr_size = yyjson_arr_size(arr_val);
-	if (!arr_size) {
-		LOGWARNING("%s array empty", name);
-		return false;
-	}
-	*nurls = arr_size;
-	*urls = ckalloc(sizeof(char *) * arr_size);
-	for (i = 0; i < arr_size; i++) {
-		yyjson_val *val = yyjson_arr_get(arr_val, i);
-
-		if (!_yyjson_get_string(&(*urls)[i], val, name))
-			LOGWARNING("Invalid %s entry number %d", name, i);
-	}
-	return true;
-}
-
-static void free_sv2_urllist(char ***urls, int *nurls)
-{
-	int i;
-
-	if (*urls) {
-		for (i = 0; i < *nurls; i++)
-			dealloc((*urls)[i]);
-		dealloc(*urls);
-	}
-	*nurls = 0;
-}
-
-/*
- * SV2 mining/JD *server* binds are allowed only in normal pool mode or
- * btcsolo. All proxy-family modes set fdcxpool.proxy (proxy, userproxy,
- * passthrough, node, redirector). Upstream SV2 as a *client* (ckproxy) is
- * independent of this.
- */
-static bool sv2_server_listen_allowed(void)
-{
-	return !fdcxpool.proxy;
-}
-
-/* True if host means "all interfaces" for clash purposes. */
-static bool listen_host_is_wildcard(const char *host)
-{
-	if (!host || !host[0])
-		return true;
-	if (!strcmp(host, "0.0.0.0") || !strcmp(host, "*") || !strcmp(host, "::") ||
-	    !strcmp(host, "[::]"))
-		return true;
-	return false;
-}
-
-/*
- * Ensure no two serverurl[] entries fight for the same listen port on
- * overlapping hosts (exact host match, or either side is 0.0.0.0/::).
- * Call after SV1 + SV2/JD urls are merged. Aborts on clash.
- */
-static void check_listen_port_clashes(void)
-{
-	int i, j;
-
-	for (i = 0; i < fdcxpool.serverurls; i++) {
-		char *host_i = NULL, *port_i = NULL;
-		int p_i;
-
-		if (!fdcxpool.serverurl[i] || !fdcxpool.serverurl[i][0])
-			continue;
-		if (!extract_sockaddr(fdcxpool.serverurl[i], &host_i, &port_i)) {
-			LOGWARNING("Cannot parse listen URL for clash check: %s",
-				   fdcxpool.serverurl[i]);
-			continue;
-		}
-		p_i = atoi(port_i);
-		for (j = i + 1; j < fdcxpool.serverurls; j++) {
-			char *host_j = NULL, *port_j = NULL;
-			int p_j;
-			bool clash;
-
-			if (!fdcxpool.serverurl[j] || !fdcxpool.serverurl[j][0])
-				continue;
-			if (!extract_sockaddr(fdcxpool.serverurl[j], &host_j, &port_j)) {
-				LOGWARNING("Cannot parse listen URL for clash check: %s",
-					   fdcxpool.serverurl[j]);
-				continue;
-			}
-			p_j = atoi(port_j);
-			clash = false;
-			if (p_i > 0 && p_i == p_j) {
-				if (listen_host_is_wildcard(host_i) ||
-				    listen_host_is_wildcard(host_j) ||
-				    !strcasecmp(host_i, host_j))
-					clash = true;
-			}
-			if (clash) {
-				quit(0, "Listen port clash: \"%s\" and \"%s\" both "
-				     "use port %d (use distinct ports for SV1 "
-				     "serverurl / SV2 sv2url / SV2 sv2jdurl, "
-				     "defaults 3333 / 3336 / 3337)",
-				     fdcxpool.serverurl[i], fdcxpool.serverurl[j], p_i);
-			}
-			dealloc(host_j);
-			dealloc(port_j);
-		}
-		dealloc(host_i);
-		dealloc(port_i);
-	}
-}
-
-/* Append SV2 mining (jd=false) or JD (jd=true) binds onto serverurl[]. */
-static void append_sv2_serverurls(char **urls, int nurl, bool jd, int defport)
-{
-	int i, n, total, added = 0;
-
-	if (!urls || nurl <= 0)
-		return;
-	if (!sv2_server_listen_allowed()) {
-		LOGWARNING("Not binding SV2 %s: server listen is pool/solo only",
-			   jd ? "Job Declaration" : "mining");
-		return;
-	}
-
-	n = fdcxpool.serverurls;
-	total = n + nurl;
-	fdcxpool.serverurl = realloc(fdcxpool.serverurl, sizeof(char *) * total);
-	fdcxpool.server_highdiff = grow_bools(fdcxpool.server_highdiff, n, total);
-	fdcxpool.nodeserver = grow_bools(fdcxpool.nodeserver, n, total);
-	fdcxpool.trusted = grow_bools(fdcxpool.trusted, n, total);
-	fdcxpool.passthroughserver = grow_bools(fdcxpool.passthroughserver, n, total);
-	fdcxpool.server_sv2 = grow_bools(fdcxpool.server_sv2, n, total);
-	fdcxpool.server_sv2_jd = grow_bools(fdcxpool.server_sv2_jd, n, total);
-
-	for (i = 0; i < nurl; i++) {
-		char *url;
-		int idx;
-
-		if (!urls[i] || !urls[i][0]) {
-			LOGWARNING("Empty SV2 %s entry %d, skipping",
-				   jd ? "jdurl" : "url", i);
-			continue;
-		}
-		if (!strchr(urls[i], ':'))
-			ASPRINTF(&url, "%s:%d", urls[i], defport);
-		else
-			url = strdup(urls[i]);
-		idx = n + added;
-		fdcxpool.serverurl[idx] = url;
-		fdcxpool.server_highdiff[idx] = false;
-		fdcxpool.nodeserver[idx] = false;
-		fdcxpool.trusted[idx] = false;
-		fdcxpool.passthroughserver[idx] = false;
-		fdcxpool.server_sv2[idx] = true;
-		fdcxpool.server_sv2_jd[idx] = jd;
-		added++;
-		LOGWARNING("SV2 %s listen enabled on %s",
-			   jd ? "Job Declaration" : "mining", url);
-	}
-	fdcxpool.serverurls = n + added;
-}
-#endif
 
 /* Append an array of extra URLs to serverurl[], growing all the parallel
  * per-server flag arrays, and set the flag array *flags for each new entry. */
@@ -1650,10 +1473,6 @@ static void parse_extra_serverurls(yyjson_val *arr_val, const char *name, bool *
 	fdcxpool.nodeserver = grow_bools(fdcxpool.nodeserver, fdcxpool.serverurls, total_urls);
 	fdcxpool.trusted = grow_bools(fdcxpool.trusted, fdcxpool.serverurls, total_urls);
 	fdcxpool.passthroughserver = grow_bools(fdcxpool.passthroughserver, fdcxpool.serverurls, total_urls);
-#ifdef HAVE_SV2
-	fdcxpool.server_sv2 = grow_bools(fdcxpool.server_sv2, fdcxpool.serverurls, total_urls);
-	fdcxpool.server_sv2_jd = grow_bools(fdcxpool.server_sv2_jd, fdcxpool.serverurls, total_urls);
-#endif
 	for (i = 0, j = fdcxpool.serverurls; j < total_urls; i++, j++) {
 		yyjson_val *val = yyjson_arr_get(arr_val, i);
 
@@ -1759,10 +1578,6 @@ static void parse_config(void)
 			fdcxpool.nodeserver = ckzalloc(sizeof(bool));
 			fdcxpool.trusted = ckzalloc(sizeof(bool));
 			fdcxpool.passthroughserver = ckzalloc(sizeof(bool));
-#ifdef HAVE_SV2
-			fdcxpool.server_sv2 = ckzalloc(sizeof(bool));
-			fdcxpool.server_sv2_jd = ckzalloc(sizeof(bool));
-#endif
 		}
 	}
 	arr_val = yyjson_obj_get(json_conf, "nodeserver");
@@ -1800,44 +1615,6 @@ static void parse_config(void)
 		parse_redirecturls(arr_val);
 	yyjson_obj_get_string(&fdcxpool.zmqblock, json_conf, "zmqblock");
 	yyjson_obj_get_string(&fdcxpool.ipcmining, json_conf, "ipcmining");
-#ifdef HAVE_SV2
-	/* Prefer array form (like serverurl); fall back to a single string. */
-	arr_val = yyjson_obj_get(json_conf, "sv2url");
-	if (!parse_sv2_urllist(arr_val, &fdcxpool.sv2url, &fdcxpool.sv2urls, "sv2url")) {
-		if (yyjson_obj_get_string(&url, json_conf, "sv2url")) {
-			fdcxpool.sv2url = ckalloc(sizeof(char *));
-			fdcxpool.sv2url[0] = url;
-			fdcxpool.sv2urls = 1;
-		}
-	}
-	arr_val = yyjson_obj_get(json_conf, "sv2jdurl");
-	if (!parse_sv2_urllist(arr_val, &fdcxpool.sv2jdurl, &fdcxpool.sv2jdurls, "sv2jdurl")) {
-		if (yyjson_obj_get_string(&url, json_conf, "sv2jdurl")) {
-			fdcxpool.sv2jdurl = ckalloc(sizeof(char *));
-			fdcxpool.sv2jdurl[0] = url;
-			fdcxpool.sv2jdurls = 1;
-		}
-	}
-	yyjson_obj_get_string(&fdcxpool.sv2_authority_key, json_conf, "sv2_authority_key");
-	yyjson_obj_get_string(&fdcxpool.sv2_static_key, json_conf, "sv2_static_key");
-	/*
-	 * SV2 *server* listen (sv2url / sv2jdurl) is pool or btcsolo only.
-	 * Proxy, userproxy, passthrough, node, and redirector all set
-	 * fdcxpool.proxy — drop SV2 binds there (upstream SV2 client is separate).
-	 */
-	if (!sv2_server_listen_allowed()) {
-		if (fdcxpool.sv2urls) {
-			LOGWARNING("Ignoring sv2url: SV2 server listen is pool/solo only "
-				   "(not proxy/passthrough/node/redirector/userproxy)");
-			free_sv2_urllist(&fdcxpool.sv2url, &fdcxpool.sv2urls);
-		}
-		if (fdcxpool.sv2jdurls) {
-			LOGWARNING("Ignoring sv2jdurl: SV2 server listen is pool/solo only "
-				   "(not proxy/passthrough/node/redirector/userproxy)");
-			free_sv2_urllist(&fdcxpool.sv2jdurl, &fdcxpool.sv2jdurls);
-		}
-	}
-#endif
 
 	yyjson_doc_free(doc);
 }
@@ -1997,11 +1774,7 @@ static void report_config(void)
 	printf("config = %s\n", fdcxpool.config ? fdcxpool.config : "(none)");
 	printf("trusted_remote = %d\n", fdcxpool.remote);
 	printf("sv2_compiled = %d\n",
-#ifdef HAVE_SV2
-	       1
-#else
 	       0
-#endif
 	       );
 
 	printf("fdcxaddress = %s\n", fdcxpool.btcaddress ? fdcxpool.btcaddress : "(none)");
@@ -2042,14 +1815,6 @@ static void report_config(void)
 		const char *kind = "sv1";
 		bool highdiff;
 
-#ifdef HAVE_SV2
-		if (fdcxpool.server_sv2 && fdcxpool.server_sv2[i]) {
-			if (fdcxpool.server_sv2_jd && fdcxpool.server_sv2_jd[i])
-				kind = "sv2jd";
-			else
-				kind = "sv2";
-		}
-#endif
 		/*
 		 * server_highdiff[] is not populated until the connector binds
 		 * its listening sockets, which a config test never reaches, so
@@ -2066,14 +1831,6 @@ static void report_config(void)
 		       fdcxpool.trusted ? fdcxpool.trusted[i] : 0,
 		       fdcxpool.passthroughserver ? fdcxpool.passthroughserver[i] : 0);
 	}
-#ifdef HAVE_SV2
-	printf("sv2urls = %d\n", fdcxpool.sv2urls);
-	printf("sv2jdurls = %d\n", fdcxpool.sv2jdurls);
-	if (fdcxpool.sv2urls || fdcxpool.sv2jdurls) {
-		printf("sv2_authority_key = %s\n", fdcxpool.sv2_authority_key);
-		printf("sv2_static_key = %s\n", fdcxpool.sv2_static_key);
-	}
-#endif
 	printf("upstream = %s\n", fdcxpool.upstream ? fdcxpool.upstream : "(none)");
 	printf("ipcmining = %s\n", fdcxpool.ipcmining ? fdcxpool.ipcmining : "(none)");
 	printf("proxies = %d\n", fdcxpool.proxies);
@@ -2308,50 +2065,6 @@ int main(int argc, char **argv)
 		fdcxpool.highdiff = 1000000;
 	if (!fdcxpool.logdir)
 		fdcxpool.logdir = strdup("logs");
-#ifdef HAVE_SV2
-	/* Append each SV2 mining / JD bind onto serverurl[] (default ports
-	 * 3336 / 3337 — must not collide with serverurl SV1 ports).
-	 * SV2-only configs need no serverurl (SV1) entries. */
-	append_sv2_serverurls(fdcxpool.sv2url, fdcxpool.sv2urls, false, 3336);
-	append_sv2_serverurls(fdcxpool.sv2jdurl, fdcxpool.sv2jdurls, true, 3337);
-	/*
-	 * SV2 has no version-mask advertisement: NewExtendedMiningJob's
-	 * version_rolling_allowed grants every BIP320 general-purpose bit
-	 * (0x1fffe000), and clients cannot be told about a narrower policy the
-	 * way SV1 mining.configure does. Shares rolling bits outside the mask
-	 * are rejected invalid-share, so a narrowed mask silently costs SV2
-	 * miners work. Warn loudly; version_mask == 0 refuses
-	 * REQUIRES_VERSION_ROLLING clients outright at SetupConnection instead.
-	 */
-	if ((fdcxpool.sv2urls || fdcxpool.sv2jdurls) && fdcxpool.version_mask &&
-	    fdcxpool.version_mask != 0x1fffe000) {
-		LOGWARNING("version_mask 0x%08x is narrower than BIP320 0x1fffe000: "
-			   "SV2 clients are granted all BIP320 bits by version_rolling_allowed "
-			   "and cannot learn the narrower mask — shares rolling excluded bits "
-			   "will be rejected", fdcxpool.version_mask);
-	}
-	/*
-	 * Default Noise key paths when not set in the conf file.
-	 * socket_dir is /tmp/<name>/ (name from -n, else "fdcxpool") unless -s
-	 * overrides it — so keys land at e.g. /tmp/fdcxpool/sv2_authority.key.
-	 */
-	if (fdcxpool.sv2urls || fdcxpool.sv2jdurls) {
-		if (!fdcxpool.sv2_authority_key || !fdcxpool.sv2_authority_key[0]) {
-			dealloc(fdcxpool.sv2_authority_key);
-			ASPRINTF(&fdcxpool.sv2_authority_key, "%ssv2_authority.key",
-				 fdcxpool.socket_dir);
-			LOGNOTICE("SV2 authority key defaulting to %s",
-				  fdcxpool.sv2_authority_key);
-		}
-		if (!fdcxpool.sv2_static_key || !fdcxpool.sv2_static_key[0]) {
-			dealloc(fdcxpool.sv2_static_key);
-			ASPRINTF(&fdcxpool.sv2_static_key, "%ssv2_static.key",
-				 fdcxpool.socket_dir);
-			LOGNOTICE("SV2 static key defaulting to %s",
-				  fdcxpool.sv2_static_key);
-		}
-	}
-#endif
 	/*
 	 * Listen endpoints: serverurl (SV1) and/or sv2url/sv2jdurl (SV2).
 	 * Either family alone is enough. Only when nothing is configured do
@@ -2367,10 +2080,6 @@ int main(int argc, char **argv)
 		fdcxpool.nodeserver = ckzalloc(sizeof(bool));
 		fdcxpool.trusted = ckzalloc(sizeof(bool));
 		fdcxpool.passthroughserver = ckzalloc(sizeof(bool));
-#ifdef HAVE_SV2
-		fdcxpool.server_sv2 = ckzalloc(sizeof(bool));
-		fdcxpool.server_sv2_jd = ckzalloc(sizeof(bool));
-#endif
 		LOGWARNING("No serverurl/sv2url configured, defaulting SV1 listen to %s",
 			   fdcxpool.serverurl[0]);
 	}
@@ -2379,20 +2088,9 @@ int main(int argc, char **argv)
 	 * port with a wildcard 0.0.0.0/:: host). Covers SV1 vs SV2 vs JD and
 	 * duplicate entries within one family.
 	 */
-#ifdef HAVE_SV2
-	check_listen_port_clashes();
-#endif
 	for (i = 0; i < fdcxpool.serverurls; i++) {
 		const char *kind = "SV1";
 
-#ifdef HAVE_SV2
-		if (fdcxpool.server_sv2 && fdcxpool.server_sv2[i]) {
-			if (fdcxpool.server_sv2_jd && fdcxpool.server_sv2_jd[i])
-				kind = "SV2 Job Declaration";
-			else
-				kind = "SV2 mining";
-		}
-#endif
 		LOGWARNING("Configured serverurl[%d]: %s (%s)",
 			   i, fdcxpool.serverurl[i] ? fdcxpool.serverurl[i] : "(null)",
 			   kind);
@@ -2535,9 +2233,6 @@ int main(int argc, char **argv)
 	 * request. */
 	fdcxpool.shutdown = true;
 	stratifier_shutdown_ipc();
-#ifdef HAVE_SV2
-	sv2_jdc_stop();
-#endif
 
 	clean_up();
 

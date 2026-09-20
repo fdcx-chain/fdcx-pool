@@ -38,10 +38,6 @@
 #include "connector.h"
 #include "generator.h"
 #include "fdcx_pow.h"
-#ifdef HAVE_SV2
-#include "sv2_strat.h"
-#include "sv2_jd.h"
-#endif
 
 /* Consistent across all pool instances */
 static const char *workpadding = "000000800000000000000000000000000000000000000000000000000000000000000000000000000000000080020000";
@@ -2716,25 +2712,12 @@ static void drop_allclients(void)
 	sdata_t *sdata = fdcxpool.sdata;
 	int kills = 0;
 
-#ifdef HAVE_SV2
-	/*
-	 * Virtual SV2 sessions are not connector TCP clients: tearing them
-	 * down via connector_drop_client is a no-op for Noise parents and
-	 * left the channel map pointing at dead instance_ids. Drop mining
-	 * + JD tables first (closes virtual sessions), then kill instances.
-	 */
-	sv2_strat_drop_all();
-	sv2_jd_drop_all();
-#endif
 
 	ck_wlock(&sdata->instance_lock);
 	HASH_ITER(hh, sdata->stratum_instances, client, tmp) {
 		int64_t client_id = client->id;
 		bool was_sv2 = false;
 
-#ifdef HAVE_SV2
-		was_sv2 = client->sv2;
-#endif
 		if (!client->ref) {
 			__del_client(sdata, client);
 			__kill_instance(sdata, client);
@@ -4281,18 +4264,12 @@ static void drop_client(sdata_t *sdata, const int64_t id)
 	char_entry_t *entries = NULL;
 	stratum_instance_t *client;
 	char *msg = NULL;
-#ifdef HAVE_SV2
-	bool was_sv2 = false;
-#endif
 
 	LOGINFO("Stratifier asked to drop client %"PRId64, id);
 
 	ck_wlock(&sdata->instance_lock);
 	client = __instance_by_id(sdata, id);
 	if (client) {
-#ifdef HAVE_SV2
-		was_sv2 = client->sv2;
-#endif
 		__disconnect_session(sdata, client);
 		/* If the client is still holding a reference, don't drop them
 		 * now but wait till the reference is dropped */
@@ -4305,10 +4282,6 @@ static void drop_client(sdata_t *sdata, const int64_t id)
 	}
 	ck_wunlock(&sdata->instance_lock);
 
-#ifdef HAVE_SV2
-	if (was_sv2)
-		sv2_strat_clear_instance(id);
-#endif
 	if (entries)
 		notice_msg_entries(&entries);
 	reap_proxies(sdata);
@@ -6422,13 +6395,6 @@ static void stratum_send_diff(sdata_t *sdata, const stratum_instance_t *client)
 {
 	yyjson_mut_doc *doc;
 
-#ifdef HAVE_SV2
-	/* Virtual SV2 sessions have no connector socket — send SetTarget */
-	if (client->sv2) {
-		sv2_strat_set_instance_diff(client->id, (double)client->diff);
-		return;
-	}
-#endif
 	doc = yyjson_mut_pack("{s[I]snss}", "params", client->diff, "id", "method",
 			      "mining.set_difficulty");
 	stratum_add_yysend(sdata, doc, client->id, SM_DIFF);
@@ -6882,669 +6848,6 @@ static double submission_diff(sdata_t *sdata, const stratum_instance_t *client, 
 	return ret;
 }
 
-#ifdef HAVE_SV2
-#include "sv2_work.h"
-#include "sv2_strat.h"
-#include "sv2_jd.h"
-#include "connector.h"
-
-/* Round a difficulty up to the int64_t client difficulty is carried as,
- * returning 0 for anything not usable. Bounded because a double to int64_t
- * conversion that overflows raises FE_INVALID, which is fatal here, and SV2
- * difficulty can be derived from a client supplied max_target. Matches the
- * 1e18 bound suggest_diff() applies to the SV1 side. */
-static int64_t sane_diff_int64(const double diff)
-{
-	if (unlikely(!isfinite(diff) || diff < 1.0))
-		return 0;
-	if (unlikely(diff > 1e18))
-		return (int64_t)1e18;
-	return (int64_t)(diff + 0.999999);
-}
-
-bool stratifier_sv2_snapshot_work(struct sv2_work_snap *out, int64_t instance_id)
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	workbase_t *wb = NULL;
-	stratum_instance_t *client = NULL;
-	bool ok = false;
-	int i, cb2len;
-	uchar *coinb2bin;
-
-	if (!out || !sdata)
-		return false;
-	memset(out, 0, sizeof(*out));
-
-	if (instance_id)
-		client = ref_instance_by_id(sdata, instance_id);
-
-	ck_wlock(&sdata->workbase_lock);
-	wb = sdata->current_workbase;
-	if (!wb || wb->coinb1len > (int)sizeof(out->coinb1)) {
-		ck_wunlock(&sdata->workbase_lock);
-		goto out_client;
-	}
-	wb->readcount++;
-	out->wb_id = wb->id;
-	out->version = wb->version;
-	out->ntime = wb->ntime32;
-	{
-		uint32_t nbits_be = 0;
-
-		if (strlen(wb->nbit) >= 8)
-			hex2bin(&nbits_be, wb->nbit, 4);
-		out->nbits = be32toh(nbits_be);
-	}
-	/*
-	 * wb->headerbin is fdcxpool "midstate" layout (same as used before
-	 * flip_80 in share hashing), not Bitcoin wire order.
-	 * SV2 U256 prev_hash must match rust-bitcoin BlockHash / consensus
-	 * header field bytes = flip_32 of the midstate prevhash region.
-	 * Sending midstate bytes unchanged makes clients mine a different
-	 * header than submission_diff → sdiff ~0 / difficulty-too-low.
-	 */
-	flip_32(out->prevhash, wb->headerbin + 4);
-	memcpy(out->coinb1, wb->coinb1bin, wb->coinb1len);
-	out->coinb1len = wb->coinb1len;
-	out->enonce1varlen = wb->enonce1varlen;
-	out->enonce2varlen = wb->enonce2varlen;
-	out->merkles = wb->merkles;
-	if (out->merkles > 16)
-		out->merkles = 16;
-	for (i = 0; i < out->merkles; i++)
-		memcpy(out->merklebin[i], wb->merklebin[i], 32);
-	ck_wunlock(&sdata->workbase_lock);
-
-	if (client) {
-		ck_wlock(&sdata->instance_lock);
-		/* Ensure solo per-user coinb2 exists for this workbase */
-		if (fdcxpool.btcsolo && client->user_instance &&
-		    client->user_instance->btcaddress)
-			__generate_userwb(sdata, wb, client->user_instance);
-		coinb2bin = __user_coinb2(client, wb, &cb2len);
-		if (cb2len <= (int)sizeof(out->coinb2)) {
-			memcpy(out->coinb2, coinb2bin, cb2len);
-			out->coinb2len = cb2len;
-			ok = true;
-		}
-		ck_wunlock(&sdata->instance_lock);
-	} else {
-		ck_rlock(&sdata->workbase_lock);
-		if (wb->coinb2len <= (int)sizeof(out->coinb2)) {
-			memcpy(out->coinb2, wb->coinb2bin, wb->coinb2len);
-			out->coinb2len = wb->coinb2len;
-			ok = true;
-		}
-		ck_runlock(&sdata->workbase_lock);
-	}
-	put_workbase(sdata, wb);
-out_client:
-	if (client)
-		dec_instance_ref(sdata, client);
-	return ok;
-}
-
-/* Allocate a unique extranonce prefix from the same global counter used by
- * SV1 new_enonce1, so SV1 clients and SV2 channels can never overlap on the
- * same workbase. Takes the first len bytes of the little-endian counter,
- * matching __fill_enonce1data. */
-bool stratifier_sv2_alloc_enonce1(uint8_t *out, int len)
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	uint64_t enonce1, enonce1_le;
-
-	if (!out || !sdata || len < 2 || len > 8)
-		return false;
-	ck_wlock(&sdata->instance_lock);
-	enonce1 = le64toh(sdata->enonce1_64);
-	enonce1++;
-	sdata->enonce1_64 = htole64(enonce1);
-	enonce1_le = sdata->enonce1_64;
-	ck_wunlock(&sdata->instance_lock);
-	memcpy(out, &enonce1_le, len);
-	return true;
-}
-
-bool stratifier_sv2_open_session(int64_t connector_id, uint32_t channel_id,
-				 const char *user_identity, const char *address,
-				 int server, const uint8_t *enonce1, int enonce1_len,
-				 double diff, int64_t *out_instance_id)
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	stratum_instance_t *client;
-	user_instance_t *user;
-	int64_t id;
-	bool ret = false;
-
-	if (!sdata || !user_identity || !out_instance_id || enonce1_len < 1 ||
-	    enonce1_len > 16)
-		return false;
-
-	id = connector_newclientid();
-	*out_instance_id = id;
-
-	ck_wlock(&sdata->instance_lock);
-	client = __stratum_add_instance(id, address ? address : "sv2", server);
-	/* __stratum_add_instance drops and re-grabs lock; holds write lock on return */
-	__inc_instance_ref(client);
-	ck_wunlock(&sdata->instance_lock);
-
-	client->subscribed = true;
-	client->sv2 = true;
-	client->useragent = strdup("sv2");
-	/* Round up so advertised target (from double diff) is never stricter
-	 * than the integer share threshold. */
-	client->diff = client->old_diff = sane_diff_int64(diff);
-	if (client->diff < 1)
-		client->diff = client->old_diff = fdcxpool.startdiff;
-	memcpy(client->enonce1bin, enonce1, enonce1_len);
-	__bin2hex(client->enonce1, client->enonce1bin, enonce1_len);
-	if (enonce1_len <= 8)
-		memcpy(&client->enonce1_64, enonce1, enonce1_len);
-	snprintf(client->identity, sizeof(client->identity),
-		 "sv2:%"PRId64":%u", connector_id, channel_id);
-
-	user = generate_user(client, user_identity);
-	if (unlikely(!user)) {
-		LOGNOTICE("SV2 reject user %s with maxusers reached", user_identity);
-		client->dropped = true;
-		dec_instance_ref(sdata, client);
-		return false;
-	}
-	client->user_id = user->id;
-	client->workername = strdup(user_identity);
-	client->password = strdup("x");
-	client->start_time = time(NULL);
-
-	if (fdcxpool.btcsolo && !user->btcaddress) {
-		LOGNOTICE("SV2 solo reject invalid address user %s", user_identity);
-		client->dropped = true;
-		dec_instance_ref(sdata, client);
-		return false;
-	}
-
-	client_auth(client, user, true);
-	ret = client->authorised;
-
-	if (ret && fdcxpool.btcsolo) {
-		workbase_t *wb;
-
-		ck_wlock(&sdata->workbase_lock);
-		wb = sdata->current_workbase;
-		if (wb)
-			wb->readcount++;
-		ck_wunlock(&sdata->workbase_lock);
-		if (wb) {
-			ck_wlock(&sdata->instance_lock);
-			__generate_userwb(sdata, wb, user);
-			ck_wunlock(&sdata->instance_lock);
-			ck_wlock(&sdata->workbase_lock);
-			wb->readcount--;
-			ck_wunlock(&sdata->workbase_lock);
-		}
-	}
-
-	LOGNOTICE("SV2 session instance %"PRId64" user %s authorised=%d diff=%"PRId64,
-		  id, user_identity, ret, client->diff);
-	dec_instance_ref(sdata, client);
-	return ret;
-}
-
-void stratifier_sv2_close_session(int64_t instance_id)
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	stratum_instance_t *client;
-
-	if (!sdata || !instance_id)
-		return;
-	client = ref_instance_by_id(sdata, instance_id);
-	if (!client)
-		return;
-	client->dropped = true;
-	dec_instance_ref(sdata, client);
-	sv2_strat_clear_instance(instance_id);
-}
-
-void stratifier_sv2_set_diff(int64_t instance_id, double diff)
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	stratum_instance_t *client;
-	int64_t d;
-
-	if (!sdata || instance_id < 1)
-		return;
-	d = sane_diff_int64(diff);
-	if (d < 1)
-		return;
-	client = ref_instance_by_id(sdata, instance_id);
-	if (!client)
-		return;
-	/* Same grace as SV1 retarget: shares on pre-change workbases may still
-	 * use old_diff until the next tip/workbase. Without this, UpdateChannel
-	 * / auto-vardiff jumps cause mass difficulty-too-low on in-flight work. */
-	client->old_diff = client->diff;
-	client->diff = d;
-	ck_rlock(&sdata->workbase_lock);
-	if (sdata->current_workbase)
-		client->diff_change_job_id = sdata->current_workbase->id + 1;
-	else
-		client->diff_change_job_id = sdata->workbase_id + 1;
-	ck_runlock(&sdata->workbase_lock);
-	dec_instance_ref(sdata, client);
-}
-
-bool stratifier_sv2_tip_for_jd(uint32_t *version_out, uint32_t *ntime_out,
-			       uint32_t *nbits_out, uint8_t prevhash_header[32])
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	workbase_t *wb;
-	uint8_t wire[80];
-	uint32_t *w32;
-
-	if (!sdata || !version_out || !ntime_out || !nbits_out || !prevhash_header)
-		return false;
-	ck_rlock(&sdata->workbase_lock);
-	wb = sdata->current_workbase;
-	if (!wb) {
-		ck_runlock(&sdata->workbase_lock);
-		return false;
-	}
-	/*
-	 * wb->headerbin is fdcxpool midstate layout (pre flip_80). checkBlock
-	 * needs Bitcoin wire header fields. flip_80 the tip header once and
-	 * extract version / prevhash / ntime / nbits — same transform used
-	 * before share hashing. A naïve reverse of wb->prevhash left RPC
-	 * display order in the header → checkBlock inconclusive-not-best-prevblk.
-	 */
-	flip_80(wire, wb->headerbin);
-	w32 = (uint32_t *)wire;
-	*version_out = le32toh(w32[0]);
-	memcpy(prevhash_header, wire + 4, 32);
-	*ntime_out = le32toh(w32[17]); /* offset 68 */
-	*nbits_out = le32toh(w32[18]); /* offset 72 */
-	ck_runlock(&sdata->workbase_lock);
-	return true;
-}
-
-bool stratifier_sv2_merkle_root(int64_t instance_id, uint8_t merkle_root_le[32],
-				int64_t *wb_id_out, uint32_t *version_out,
-				uint32_t *ntime_out, uint32_t *nbits_out,
-				uint8_t prevhash_out[32])
-{
-	struct sv2_work_snap snap;
-	unsigned char merkle_root[32], merkle_sha[64], *coinbase;
-	stratum_instance_t *client;
-	sdata_t *sdata = fdcxpool.sdata;
-	int cblen, i, en1len;
-	uint32_t *data32, *swap32;
-
-	if (!stratifier_sv2_snapshot_work(&snap, instance_id))
-		return false;
-	client = ref_instance_by_id(sdata, instance_id);
-	if (!client)
-		return false;
-	en1len = snap.enonce1varlen;
-	if (en1len < 1)
-		en1len = 4;
-
-	coinbase = alloca(snap.coinb1len + en1len + snap.enonce2varlen + snap.coinb2len);
-	memcpy(coinbase, snap.coinb1, snap.coinb1len);
-	cblen = snap.coinb1len;
-	memcpy(coinbase + cblen, client->enonce1bin, en1len);
-	cblen += en1len;
-	memset(coinbase + cblen, 0, snap.enonce2varlen);
-	cblen += snap.enonce2varlen;
-	memcpy(coinbase + cblen, snap.coinb2, snap.coinb2len);
-	cblen += snap.coinb2len;
-
-	gen_hash(coinbase, merkle_root, cblen);
-	memcpy(merkle_sha, merkle_root, 32);
-	for (i = 0; i < snap.merkles; i++) {
-		memcpy(merkle_sha + 32, snap.merklebin[i], 32);
-		gen_hash(merkle_sha, merkle_root, 64);
-		memcpy(merkle_sha, merkle_root, 32);
-	}
-	data32 = (uint32_t *)merkle_sha;
-	swap32 = (uint32_t *)merkle_root_le;
-	flip_32(swap32, data32);
-
-	if (wb_id_out)
-		*wb_id_out = snap.wb_id;
-	if (version_out)
-		*version_out = snap.version;
-	if (ntime_out)
-		*ntime_out = snap.ntime;
-	if (nbits_out)
-		*nbits_out = snap.nbits;
-	if (prevhash_out)
-		memcpy(prevhash_out, snap.prevhash, 32);
-
-	dec_instance_ref(sdata, client);
-	return true;
-}
-
-static bool new_share(sdata_t *sdata, const uchar *hash, const int64_t wb_id);
-static void check_best_diff(sdata_t *sdata, user_instance_t *user, worker_instance_t *worker,
-			    const double sdiff, stratum_instance_t *client);
-
-bool stratifier_sv2_submit_share(int64_t instance_id, int64_t workbase_id,
-				 uint32_t ntime, uint32_t nonce, uint32_t version,
-				 const char *nonce2hex_in,
-				 char *errbuf, size_t errbufsz, double *sdiff_out)
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	stratum_instance_t *client;
-	workbase_t *wb;
-	char nonce2hex[64], noncehex[16];
-	uchar hash[32];
-	double sdiff, diff;
-	bool stale = false, result = false, submit = false;
-	int n2len, expect;
-
-	if (errbuf && errbufsz)
-		errbuf[0] = '\0';
-	if (sdiff_out)
-		*sdiff_out = 0;
-
-	client = ref_instance_by_id(sdata, instance_id);
-	if (!client || !client->authorised) {
-		if (errbuf)
-			snprintf(errbuf, errbufsz, "unauthorized-worker");
-		/* null client usually means dropped after CloseChannel */
-		LOGINFO("SV2 reject instance %"PRId64" unauthorized-worker "
-			"(client=%s authorised=%d)",
-			instance_id, client ? "yes" : "null/dropped",
-			client ? client->authorised : 0);
-		if (client)
-			dec_instance_ref(sdata, client);
-		return false;
-	}
-
-	wb = get_workbase(sdata, workbase_id);
-	if (!wb) {
-		snprintf(errbuf, errbufsz, "invalid-job-id");
-		dec_instance_ref(sdata, client);
-		return false;
-	}
-	if (workbase_id < sdata->blockchange_id)
-		stale = true;
-
-	n2len = wb->enonce2varlen;
-	if (n2len < 1)
-		n2len = 1;
-	if (n2len > 31)
-		n2len = 31;
-	expect = n2len * 2;
-	if (nonce2hex_in && strlen(nonce2hex_in)) {
-		if ((int)strlen(nonce2hex_in) != expect || !validhex(nonce2hex_in)) {
-			snprintf(errbuf, errbufsz, "invalid-extranonce-size");
-			put_workbase(sdata, wb);
-			dec_instance_ref(sdata, client);
-			return false;
-		}
-		memcpy(nonce2hex, nonce2hex_in, expect + 1);
-	} else {
-		memset(nonce2hex, '0', expect);
-		nonce2hex[expect] = '\0';
-	}
-	sprintf(noncehex, "%08x", nonce);
-
-	sdiff = submission_diff(sdata, client, wb, nonce2hex, ntime, version, true,
-				noncehex, hash, stale);
-	if (sdiff_out)
-		*sdiff_out = sdiff;
-
-	if (sdiff > client->best_diff) {
-		user_instance_t *user = client->user_instance;
-		worker_instance_t *worker = client->worker_instance;
-
-		client->best_diff = sdiff;
-		LOGINFO("SV2 user %s worker %s client %s new best diff %lf",
-			user->username, worker->workername, client->identity, sdiff);
-		check_best_diff(sdata, user, worker, sdiff, client);
-	}
-
-	if (stale) {
-		snprintf(errbuf, errbufsz, "stale-share");
-		put_workbase(sdata, wb);
-		dec_instance_ref(sdata, client);
-		return false;
-	}
-	if (ntime < wb->ntime32 || ntime > wb->ntime32 + 7000) {
-		snprintf(errbuf, errbufsz, "invalid-ntime");
-		put_workbase(sdata, wb);
-		dec_instance_ref(sdata, client);
-		return false;
-	}
-
-	/* Accept min(new,old) until workbase advances past retarget (SV1 parity). */
-	diff = client->diff;
-	if (workbase_id && workbase_id < client->diff_change_job_id &&
-	    client->old_diff > 0)
-		diff = MIN(diff, (double)client->old_diff);
-	if (sdiff >= diff) {
-		if (new_share(sdata, hash, workbase_id)) {
-			result = true;
-			LOGINFO("SV2 accepted instance %"PRId64" sdiff %.1f/%.0f",
-				instance_id, sdiff, diff);
-		} else {
-			snprintf(errbuf, errbufsz, "duplicate-share");
-			result = false;
-		}
-	} else {
-		snprintf(errbuf, errbufsz, "difficulty-too-low");
-		LOGINFO("SV2 reject instance %"PRId64" difficulty-too-low sdiff %.4f need %.0f",
-			instance_id, sdiff, diff);
-		result = false;
-	}
-
-	if (sdiff >= wb->diff)
-		submit = true;
-	ck_rlock(&sdata->workbase_lock);
-	if (sdata->current_workbase &&
-	    sdiff >= sdata->current_workbase->network_diff)
-		submit = true;
-	ck_runlock(&sdata->workbase_lock);
-
-	add_submit(client, diff, result, submit);
-	put_workbase(sdata, wb);
-	dec_instance_ref(sdata, client);
-	return result;
-}
-
-/* Height of the block currently being mined, 0 if we have no workbase yet. */
-int stratifier_sv2_tip_height(void)
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	int height = 0;
-
-	if (!sdata)
-		return 0;
-	ck_rlock(&sdata->workbase_lock);
-	if (sdata->current_workbase)
-		height = sdata->current_workbase->height;
-	ck_runlock(&sdata->workbase_lock);
-	return height;
-}
-
-double stratifier_sv2_network_diff(void)
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	double nd = 0;
-
-	if (!sdata)
-		return 0;
-	ck_rlock(&sdata->workbase_lock);
-	if (sdata->current_workbase)
-		nd = sdata->current_workbase->network_diff;
-	ck_runlock(&sdata->workbase_lock);
-	return nd;
-}
-
-bool stratifier_sv2_account_share(int64_t instance_id, int64_t workbase_id,
-				  const unsigned char hash[32], double sdiff,
-				  char *errbuf, size_t errbufsz,
-				  bool *network_diff_met)
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	stratum_instance_t *client;
-	double diff, network_diff = 0;
-	bool result = false, submit = false;
-	int64_t wb_id = workbase_id;
-
-	if (network_diff_met)
-		*network_diff_met = false;
-	if (errbuf && errbufsz)
-		errbuf[0] = '\0';
-	client = ref_instance_by_id(sdata, instance_id);
-	if (!client || !client->authorised) {
-		if (errbuf)
-			snprintf(errbuf, errbufsz, "unauthorized-worker");
-		if (client)
-			dec_instance_ref(sdata, client);
-		return false;
-	}
-	if (sdiff > client->best_diff) {
-		user_instance_t *user = client->user_instance;
-		worker_instance_t *worker = client->worker_instance;
-
-		client->best_diff = sdiff;
-		LOGINFO("SV2 user %s worker %s client %s new best diff %lf",
-			user->username, worker->workername, client->identity, sdiff);
-		check_best_diff(sdata, user, worker, sdiff, client);
-	}
-	if (!wb_id) {
-		ck_rlock(&sdata->workbase_lock);
-		if (sdata->current_workbase)
-			wb_id = sdata->current_workbase->id;
-		ck_runlock(&sdata->workbase_lock);
-	}
-	diff = client->diff;
-	if (wb_id && wb_id < client->diff_change_job_id && client->old_diff > 0)
-		diff = MIN(diff, (double)client->old_diff);
-	if (sdiff >= diff) {
-		if (new_share(sdata, hash, wb_id)) {
-			result = true;
-			LOGINFO("SV2 custom/accounted instance %"PRId64" sdiff %.1f/%.0f",
-				instance_id, sdiff, diff);
-		} else {
-			if (errbuf)
-				snprintf(errbuf, errbufsz, "duplicate-share");
-			result = false;
-		}
-	} else {
-		if (errbuf)
-			snprintf(errbuf, errbufsz, "difficulty-too-low");
-		result = false;
-	}
-	ck_rlock(&sdata->workbase_lock);
-	if (sdata->current_workbase) {
-		network_diff = sdata->current_workbase->network_diff;
-		if (sdiff >= sdata->current_workbase->diff)
-			submit = true;
-		if (sdiff >= network_diff)
-			submit = true;
-	}
-	ck_runlock(&sdata->workbase_lock);
-	if (network_diff_met && result && sdiff >= network_diff && network_diff > 0)
-		*network_diff_met = true;
-	add_submit(client, diff, result, submit);
-	dec_instance_ref(sdata, client);
-	return result;
-}
-
-bool stratifier_sv2_submit_block_bin(const unsigned char *block, size_t block_len,
-				     int64_t instance_id, const char *workername_opt)
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	stratum_instance_t *client = NULL;
-	char *hex;
-	bool ret = false;
-	uchar hash1[32], hash[32], swap[32];
-	char blockhash[68] = {};
-	char *workername = NULL;
-	int height = 0;
-	double network_diff = 0;
-
-	if (!block || block_len < 80 || block_len > 4 * 1024 * 1024)
-		return false;
-	hex = ckalloc(block_len * 2 + 1);
-	__bin2hex(hex, block, block_len);
-	/* generator_submitblock expects hex block data via submit path */
-	ret = generator_submitblock(hex);
-	dealloc(hex);
-
-	/* Block hash: dsha256(wire header), display = byte-reversed */
-	{
-		int i;
-
-		fdcx_pow_hash((uchar *)block, hash);
-		for (i = 0; i < 32; i++)
-			swap[i] = hash[31 - i];
-		__bin2hex(blockhash, swap, 32);
-	}
-
-	ck_rlock(&sdata->workbase_lock);
-	if (sdata->current_workbase) {
-		height = sdata->current_workbase->height;
-		network_diff = sdata->current_workbase->network_diff;
-	}
-	ck_runlock(&sdata->workbase_lock);
-
-	if (workername_opt && workername_opt[0])
-		workername = strdup(workername_opt);
-	else if (instance_id > 0) {
-		client = ref_instance_by_id(sdata, instance_id);
-		if (client) {
-			if (client->workername && client->workername[0])
-				workername = strdup(client->workername);
-			else if (client->user_instance)
-				workername = strdup(client->user_instance->username);
-			dec_instance_ref(sdata, client);
-		}
-	}
-
-	if (ret) {
-		block_share_summary(sdata);
-		/* submitblock acceptance only — "confirmed" is block_solve()'s
-		 * word once the block update thread sees it on the chain. */
-		if (workername)
-			LOGWARNING("Block %d solved by %s accepted on SV2/JD",
-				   height, workername);
-		else
-			LOGWARNING("Block %d solved (SV2/JD) accepted", height);
-		LOGWARNING("SV2/JD block hash %s network_diff %.1f", blockhash, network_diff);
-		if (workername) {
-			yyjson_mut_doc *user_val, *worker_val;
-			worker_instance_t *worker;
-			user_instance_t *user;
-			char *s;
-
-			user = user_by_workername(sdata, workername);
-			if (user) {
-				worker = get_worker(sdata, user, workername);
-				ck_rlock(&sdata->instance_lock);
-				user_val = user_stats(user);
-				worker_val = worker_stats(worker);
-				ck_runlock(&sdata->instance_lock);
-				s = yyjson_mut_write(user_val, 0, NULL);
-				yyjson_mut_doc_free(user_val);
-				LOGWARNING("User %s:%s", user->username, s);
-				dealloc(s);
-				s = yyjson_mut_write(worker_val, 0, NULL);
-				yyjson_mut_doc_free(worker_val);
-				LOGWARNING("Worker %s:%s", workername, s);
-				dealloc(s);
-			}
-		}
-	} else {
-		LOGWARNING("SV2/JD block submit rejected/error height %d hash %s by %s",
-			   height, blockhash, workername ? workername : "(unknown)");
-	}
-	free(workername);
-	return ret;
-}
-#endif
 /* Optimised for the common case where shares are new */
 static bool new_share(sdata_t *sdata, const uchar *hash, const int64_t wb_id)
 {
@@ -7950,9 +7253,6 @@ static void stratum_broadcast_update(sdata_t *sdata, const workbase_t *wb, const
 	ck_runlock(&sdata->workbase_lock);
 
 	stratum_broadcast(sdata, doc, SM_UPDATE);
-#ifdef HAVE_SV2
-	sv2_strat_on_work_update(clean);
-#endif
 }
 
 /* For sending a single stratum template update */
@@ -8037,10 +7337,6 @@ static void stratum_broadcast_updates(sdata_t *sdata, bool clean)
 		__dec_instance_ref(client);
 	}
 	ck_wunlock(&sdata->instance_lock);
-#ifdef HAVE_SV2
-	/* Solo path never went through stratum_broadcast_update before */
-	sv2_strat_on_work_update(clean);
-#endif
 }
 
 static void send_yyjson_err(sdata_t *sdata, const int64_t client_id,
@@ -9474,13 +8770,6 @@ static void sshare_process(struct shareq_item *si)
 {
 	if (!si)
 		return;
-#ifdef HAVE_SV2
-	if (si->is_sv2) {
-		sv2_strat_process_share_job(si->payload);
-		free(si);
-		return;
-	}
-#endif
 	sshare_process_sv1(si->payload);
 	free(si);
 }
@@ -10108,24 +9397,6 @@ static void *statsupdate(void __maybe_unused *arg)
 		fprintf(fp, "%s\n", s);
 		dealloc(s);
 
-#ifdef HAVE_SV2
-		/* Connected SV2 mining/JD client gauges (one JSON object line). */
-		s = sv2_strat_stats_json();
-		if (s) {
-			LOGNOTICE("SV2:%s", s);
-			fprintf(fp, "%s\n", s);
-			dealloc(s);
-		}
-		/* Job Declaration operator metrics (one JSON object line). */
-		if (sv2_jd_enabled()) {
-			s = sv2_jd_stats_json();
-			if (s) {
-				LOGNOTICE("SV2JD:%s", s);
-				fprintf(fp, "%s\n", s);
-				dealloc(s);
-			}
-		}
-#endif
 		fclose(fp);
 
 out_status:
@@ -10668,19 +9939,6 @@ void *stratifier(void *arg)
 					  fdcxpool.ipcmining);
 			else
 				LOGWARNING("Failed to start mining IPC block template service");
-#ifdef HAVE_SV2
-			/* Phase 2: dedicated validation connection for checkBlock,
-			 * only needed when SV2 is configured (JD uses checkBlock
-			 * even if templates still use RPC). */
-			if (fdcxpool.sv2urls || fdcxpool.sv2jdurls) {
-				fdcxpool.btc_validation_svc = mining_ipc_service_connect(fdcxpool.ipcmining);
-				if (fdcxpool.btc_validation_svc)
-					LOGNOTICE("Started mining IPC validation service (checkBlock) on %s",
-						  fdcxpool.ipcmining);
-				else
-					LOGWARNING("Failed to start mining IPC validation service");
-			}
-#endif
 		}
 #endif
 	}

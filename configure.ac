@@ -62,52 +62,8 @@ AC_CHECK_HEADERS(gsl/gsl_math.h gsl/gsl_cdf.h)
 AC_CHECK_HEADERS(openssl/x509.h openssl/hmac.h)
 AC_CHECK_HEADERS(zmq.h)
 
-AC_CHECK_PROG(YASM, yasm, yes)
-AM_CONDITIONAL([HAVE_YASM], [test x$YASM = xyes])
-
-x86_shani=
-rorx=
-avx1=
-sse4=
-sha2=
-if test $host_cpu = 'x86_64' && test x$YASM = xyes; then
-	cpuinfo=$(cat /proc/cpuinfo)
-
-	if [[[ $cpuinfo =~ sha_ni ]]]; then
-		 CFLAGS="$CFLAGS -msse4.1 -msha"
-        	x86_shani="sha_ni"
-	elif [[[ $cpuinfo =~ avx2 ]]]; then
-		rorx="avx2"
-	elif [[[ $cpuinfo =~ avx ]]]; then
-		avx1="avx"
-	elif [[[ $cpuinfo =~ sse4_1 ]]]; then
-		sse4="sse4_1"
-	fi
-fi
-if test $host_cpu = 'aarch64'; then
-	CFLAGS="$CFLAGS -march=armv8-a+crypto"
-	sha2=`cat /proc/cpuinfo | grep -o -m 1 sha2`
-fi
-AM_CONDITIONAL([HAVE_X86_SHANI], [test x$x86_shani = xsha_ni])
-AM_CONDITIONAL([HAVE_AVX2], [test x$rorx = xavx2])
-AM_CONDITIONAL([HAVE_AVX1], [test x$avx1 = xavx])
-AM_CONDITIONAL([HAVE_SSE4], [test x$sse4 = xsse4_1])
-AM_CONDITIONAL([HAVE_ARM_SHA2], [test x$sha2 = xsha2])
-if test x$x86_shani = xsha_ni; then
-        AC_DEFINE([USE_X86_SHANI], [1], [Use x86 SHA-NI assembly instructions for sha256])
-fi
-if test x$rorx = xavx2; then
-	AC_DEFINE([USE_AVX2], [1], [Use avx2 assembly instructions for sha256])
-fi
-if test x$avx1 = xavx; then
-	AC_DEFINE([USE_AVX1], [1], [Use avx1 assembly instructions for sha256])
-fi
-if test x$sse4 = xsse4_1; then
-	AC_DEFINE([USE_SSE4], [1], [Use sse4 assembly instructions for sha256])
-fi
-if test x$sha2 = xsha2; then
-	AC_DEFINE([USE_ARM_SHA2], [1], [Use ARMv8 instructions for sha256])
-fi
+# SHA-256 is portable C (sha2.c). The optimized x86 asm (yasm) + SHA-NI paths were dropped:
+# sha256 only builds merkle/coinbase here (not the PoW), so the speedup was negligible for FDCX.
 
 
 
@@ -130,60 +86,8 @@ AC_SUBST(CAPNP_CFLAGS)
 AC_SUBST(CAPNP_LIBS)
 AM_CONDITIONAL([HAVE_CAPNP], [test x$CAPNP = xyes])
 
-dnl Optional Stratum V2 (Mining Protocol) — requires libsodium and bundled
-dnl libsecp256k1 with ellswift + schnorrsig (see src/secp256k1).
-AC_ARG_ENABLE([sv2],
-  [AS_HELP_STRING([--enable-sv2], [build Stratum V2 support (default: check deps)])],
-  [enable_sv2=$enableval], [enable_sv2=auto])
-
-SV2=no
-SV2_CFLAGS=""
-SV2_LIBS=""
-have_sodium=no
-have_secp_src=no
-SV2_MISSING=""
-if test "x$enable_sv2" = "xno"; then
-  SV2_MISSING="disabled (--disable-sv2)"
-else
-  PKG_CHECK_MODULES([SODIUM], [libsodium], [have_sodium=yes], [have_sodium=no])
-  if test "x$have_sodium" = "xno"; then
-    AC_CHECK_HEADER([sodium.h], [have_sodium=yes], [have_sodium=no])
-    if test "x$have_sodium" = "xyes"; then
-      SODIUM_LIBS="-lsodium"
-    fi
-  fi
-  if test -f "$srcdir/src/secp256k1/include/secp256k1_ellswift.h" && \
-     test -f "$srcdir/src/secp256k1/include/secp256k1_schnorrsig.h"; then
-    have_secp_src=yes
-  else
-    have_secp_src=no
-  fi
-  if test "x$have_sodium" = "xyes" && test "x$have_secp_src" = "xyes"; then
-    SV2=yes
-    AC_DEFINE([HAVE_SV2], [1], [Build Stratum V2 support])
-    SV2_CFLAGS="$SODIUM_CFLAGS -I\$(top_srcdir)/src/secp256k1/include"
-    SV2_LIBS="$SODIUM_LIBS \$(top_builddir)/src/secp256k1/.libs/libsecp256k1.a"
-  else
-    missing=""
-    if test "x$have_sodium" != "xyes"; then
-      missing="libsodium (pkg-config libsodium or sodium.h + -lsodium)"
-    fi
-    if test "x$have_secp_src" != "xyes"; then
-      if test -n "$missing"; then
-        missing="$missing; "
-      fi
-      missing="${missing}src/secp256k1 with ellswift+schnorrsig (secp256k1_ellswift.h, secp256k1_schnorrsig.h)"
-    fi
-    SV2_MISSING="$missing"
-    if test "x$enable_sv2" = "xyes"; then
-      AC_MSG_ERROR([--enable-sv2 requires: $SV2_MISSING])
-    fi
-    SV2=no
-  fi
-fi
-AC_SUBST(SV2_CFLAGS)
-AC_SUBST(SV2_LIBS)
-AM_CONDITIONAL([HAVE_SV2], [test x$SV2 = xyes])
+dnl Stratum V2 removed — FDCX launches Stratum V1 only. (Dropped with the vendored
+dnl src/secp256k1 + libsodium deps; re-add here if SV2 is ever pursued.)
 
 AC_CONFIG_FILES([Makefile src/Makefile test/Makefile])
 
@@ -193,7 +97,7 @@ LDFLAGS="${LDFLAGS} -Wl,--as-needed"
 
 echo
 echo "Compilation............: make (or gmake)"
-echo "  YASM (Intel ASM).....: $YASM"
+echo "  SHA-256..............: portable C (sha2.c)"
 echo "  ZMQ..................: $ZMQ"
 if test "x$CAPNP" = "xyes"; then
   echo "  IPC (mining Cap'n)...: yes"
@@ -201,16 +105,7 @@ else
   echo "  IPC (mining Cap'n)...: no"
   echo "    requires...........: $CAPNP_REQ"
 fi
-if test "x$SV2" = "xyes"; then
-  echo "  SV2 (Stratum V2).....: yes"
-else
-  echo "  SV2 (Stratum V2).....: no"
-  if test -n "$SV2_MISSING"; then
-    echo "    requires...........: $SV2_MISSING"
-  else
-    echo "    requires...........: libsodium; src/secp256k1 with ellswift+schnorrsig"
-  fi
-fi
+echo "  SV2 (Stratum V2).....: removed (V1 only)"
 echo "  CPPFLAGS.............: $CPPFLAGS"
 echo "  CFLAGS...............: $CFLAGS"
 if test "x$CAPNP" = "xyes"; then
@@ -218,7 +113,7 @@ if test "x$CAPNP" = "xyes"; then
 fi
 echo "  LDFLAGS..............: $LDFLAGS"
 echo "  LDADD................: $LIBS"
-echo "  ARCHITECTURE.........: $host_cpu $x86_shani$rorx$avx1$sse4$sha2"
+echo "  ARCHITECTURE.........: $host_cpu"
 echo
 echo "Installation...........: make install (as root if needed, with 'su' or 'sudo')"
 echo "  prefix...............: $prefix"
