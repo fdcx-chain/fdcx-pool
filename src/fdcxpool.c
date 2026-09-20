@@ -34,25 +34,25 @@
 #include "sv2_jdc.h"
 #endif
 
-ckpool_t ckpool;
-static volatile sig_atomic_t ckpool_shutdown;
+fdcxpool_t fdcxpool;
+static volatile sig_atomic_t fdcxpool_shutdown;
 
 static bool open_logfile(void)
 {
-	if (ckpool.logfd > 0) {
-		flock(ckpool.logfd, LOCK_EX);
-		fflush(ckpool.logfp);
-		Close(ckpool.logfd);
+	if (fdcxpool.logfd > 0) {
+		flock(fdcxpool.logfd, LOCK_EX);
+		fflush(fdcxpool.logfp);
+		Close(fdcxpool.logfd);
 	}
-	ckpool.logfp = fopen(ckpool.logfilename, "ae");
-	if (unlikely(!ckpool.logfp)) {
-		LOGEMERG("Failed to make open log file %s", ckpool.logfilename);
+	fdcxpool.logfp = fopen(fdcxpool.logfilename, "ae");
+	if (unlikely(!fdcxpool.logfp)) {
+		LOGEMERG("Failed to make open log file %s", fdcxpool.logfilename);
 		return false;
 	}
 	/* Make logging line buffered */
-	setvbuf(ckpool.logfp, NULL, _IOLBF, 0);
-	ckpool.logfd = fileno(ckpool.logfp);
-	ckpool.lastopen_t = time(NULL);
+	setvbuf(fdcxpool.logfp, NULL, _IOLBF, 0);
+	fdcxpool.logfd = fileno(fdcxpool.logfp);
+	fdcxpool.lastopen_t = time(NULL);
 	return true;
 }
 
@@ -75,14 +75,14 @@ static void proclog(char *msg)
 
 	/* Reopen log file every minute, allowing us to move/rename it and
 	 * create a new logfile */
-	if (log_t > ckpool.lastopen_t + 60) {
+	if (log_t > fdcxpool.lastopen_t + 60) {
 		LOGDEBUG("Reopening logfile");
 		open_logfile();
 	}
 
-	flock(ckpool.logfd, LOCK_EX);
-	fprintf(ckpool.logfp, "%s", msg);
-	flock(ckpool.logfd, LOCK_UN);
+	flock(fdcxpool.logfd, LOCK_EX);
+	fprintf(fdcxpool.logfp, "%s", msg);
+	flock(fdcxpool.logfd, LOCK_UN);
 
 	free(msg);
 }
@@ -108,12 +108,12 @@ void get_timestamp(char *stamp)
 /* Log everything to the logfile, but display warnings on the console as well */
 void logmsg(int loglevel, const char *fmt, ...)
 {
-	int logfd = ckpool.logfd;
+	int logfd = fdcxpool.logfd;
 	char *log, *buf = NULL;
 	char stamp[128];
 	va_list ap;
 
-	if (ckpool.loglevel < loglevel || !fmt)
+	if (fdcxpool.loglevel < loglevel || !fmt)
 		return;
 
 	va_start(ap, fmt);
@@ -134,15 +134,15 @@ void logmsg(int loglevel, const char *fmt, ...)
 	else
 		ASPRINTF(&log, "%s %s\n", stamp, buf);
 
-	if (unlikely(!ckpool.console_logger)) {
+	if (unlikely(!fdcxpool.console_logger)) {
 		fprintf(stderr, "%s", log);
 		goto out_free;
 	}
 	if (unlikely(loglevel <= LOG_WARNING))
-		ckmsgq_add(ckpool.console_logger, strdup(log));
+		ckmsgq_add(fdcxpool.console_logger, strdup(log));
 	if (likely(logfd > 0)) {
 		/* Hand log over to the ckmsgq to free */
-		ckmsgq_add(ckpool.logger, log);
+		ckmsgq_add(fdcxpool.logger, log);
 		goto out;
 	}
 out_free:
@@ -384,7 +384,7 @@ static void api_message(char **buf, int *sockd)
 	*buf = NULL;
 	apimsg->sockd = *sockd;
 	*sockd = -1;
-	ckmsgq_add(ckpool.ckpapi, apimsg);
+	ckmsgq_add(fdcxpool.ckpapi, apimsg);
 }
 #endif
 
@@ -401,7 +401,7 @@ retry:
 	dealloc(buf);
 	sockd = accept(us->sockd, NULL, NULL);
 	if (sockd < 0) {
-		if (!ckpool_shutdown)
+		if (!fdcxpool_shutdown)
 			LOGERR("Failed to accept on socket in listener");
 		goto out;
 	}
@@ -416,7 +416,7 @@ retry:
 		api_message(&buf, &sockd);
 #endif
 	} else if (cmdmatch(buf, "shutdown")) {
-		LOGWARNING("Listener received shutdown message, terminating ckpool");
+		LOGWARNING("Listener received shutdown message, terminating fdcxpool");
 		send_unix_msg(sockd, "exiting");
 		goto out;
 	} else if (cmdmatch(buf, "ping")) {
@@ -432,7 +432,7 @@ retry:
 			LOGWARNING("Invalid loglevel %d sent", loglevel);
 			send_unix_msg(sockd, "Invalid");
 		} else {
-			ckpool.loglevel = loglevel;
+			fdcxpool.loglevel = loglevel;
 			send_unix_msg(sockd, "success");
 		}
 	} else if (cmdmatch(buf, "getxfd")) {
@@ -442,43 +442,43 @@ retry:
 		connector_send_fd(fdno, sockd);
 	} else if (cmdmatch(buf, "accept")) {
 		LOGWARNING("Listener received accept message, accepting clients");
-		send_proc(ckpool.connector, "accept");
+		send_proc(fdcxpool.connector, "accept");
 		send_unix_msg(sockd, "accepting");
 	} else if (cmdmatch(buf, "reject")) {
 		LOGWARNING("Listener received reject message, rejecting clients");
-		send_proc(ckpool.connector, "reject");
+		send_proc(fdcxpool.connector, "reject");
 		send_unix_msg(sockd, "rejecting");
 	} else if (cmdmatch(buf, "dropall")) {
 		LOGWARNING("Listener received dropall message, disconnecting all clients");
-		send_proc(ckpool.stratifier, buf);
+		send_proc(fdcxpool.stratifier, buf);
 		send_unix_msg(sockd, "dropping all");
 	} else if (cmdmatch(buf, "reconnect")) {
 		LOGWARNING("Listener received request to send reconnect to clients");
-		send_proc(ckpool.stratifier, buf);
+		send_proc(fdcxpool.stratifier, buf);
 		send_unix_msg(sockd, "reconnecting");
 	} else if (cmdmatch(buf, "restart")) {
 		LOGWARNING("Listener received restart message, attempting handover");
 		send_unix_msg(sockd, "restarting");
 		if (!fork()) {
 			if (!fdcxpool.handover) {
-				ckpool.initial_args[ckpool.args++] = strdup("-H");
-				ckpool.initial_args[ckpool.args] = NULL;
+				fdcxpool.initial_args[fdcxpool.args++] = strdup("-H");
+				fdcxpool.initial_args[fdcxpool.args] = NULL;
 			}
-			execv(ckpool.initial_args[0], (char *const *)ckpool.initial_args);
+			execv(fdcxpool.initial_args[0], (char *const *)fdcxpool.initial_args);
 		}
 	} else if (cmdmatch(buf, "stratifierstats")) {
 		LOGDEBUG("Listener received stratifierstats request");
-		msg = stratifier_stats(ckpool.sdata);
+		msg = stratifier_stats(fdcxpool.sdata);
 		send_unix_msg(sockd, msg);
 		dealloc(msg);
 	} else if (cmdmatch(buf, "connectorstats")) {
 		LOGDEBUG("Listener received connectorstats request");
-		msg = connector_stats(ckpool.cdata, 0);
+		msg = connector_stats(fdcxpool.cdata, 0);
 		send_unix_msg(sockd, msg);
 		dealloc(msg);
 	} else if (cmdmatch(buf, "resetshares")) {
 		LOGWARNING("Resetting best shares");
-		send_proc(ckpool.stratifier, buf);
+		send_proc(fdcxpool.stratifier, buf);
 		send_unix_msg(sockd, "resetting");
 	} else {
 		LOGINFO("Listener received unhandled message: %s", buf);
@@ -520,8 +520,8 @@ int set_sendbufsize(const int fd, const int len)
 	}
 	if (opt < len) {
 		LOGNOTICE("Failed to increase sendbufsize to %d, increase wmem_max or start %s privileged if using a remote btcd",
-			   len, ckpool.name);
-		ckpool.wmem_warn = true;
+			   len, fdcxpool.name);
+		fdcxpool.wmem_warn = true;
 	} else
 		LOGDEBUG("Increased sendbufsize to %d of desired %d", opt, len);
 	return opt;
@@ -548,8 +548,8 @@ int set_recvbufsize(const int fd, const int len)
 	}
 	if (opt < len) {
 		LOGNOTICE("Failed to increase rcvbufsiz to %d, increase rmem_max or start %s privileged if using a remote btcd",
-			   len, ckpool.name);
-		ckpool.rmem_warn = true;
+			   len, fdcxpool.name);
+		fdcxpool.rmem_warn = true;
 	} else
 		LOGDEBUG("Increased rcvbufsiz to %d of desired %d", opt, len);
 	return opt;
@@ -617,7 +617,7 @@ static bool add_buflen(connsock_t *cs, const char *readbuf, const int len)
 	}
 	/* Increase receive buffer if possible to larger than the largest
 	 * message we're likely to buffer */
-	if (unlikely(!ckpool.rmem_warn && buflen > cs->rcvbufsiz))
+	if (unlikely(!fdcxpool.rmem_warn && buflen > cs->rcvbufsiz))
 		cs->rcvbufsiz = set_recvbufsize(cs->fd, buflen);
 
 	memcpy(cs->buf + cs->bufofs, readbuf, len);
@@ -654,7 +654,7 @@ static int recv_available(connsock_t *cs)
  * and -1 on error. */
 int read_socket_line(connsock_t *cs, float *timeout)
 {
-	bool quiet = ckpool.proxy | ckpool.remote;
+	bool quiet = fdcxpool.proxy | fdcxpool.remote;
 	char *eom = NULL;
 	tv_t start, now;
 	float diff;
@@ -728,7 +728,7 @@ out:
 }
 
 /* We used to send messages between each proc_instance via unix sockets when
- * ckpool was a multi-process model but that is no longer required so we can
+ * fdcxpool was a multi-process model but that is no longer required so we can
  * place the messages directly on the other proc_instance's queue until we
  * deprecate this mechanism. */
 void _queue_proc(proc_instance_t *pi, const char *msg, const char *file, const char *func, const int line)
@@ -936,8 +936,8 @@ void yyjson_rpc_msg(connsock_t *cs, const char *rpc_req)
 
 static void terminate_oldpid(const proc_instance_t *pi, const pid_t oldpid)
 {
-	if (!ckpool.killold) {
-		quit(1, "Process %s pid %d still exists, start ckpool with -H to get a handover or -k if you wish to kill it",
+	if (!fdcxpool.killold) {
+		quit(1, "Process %s pid %d still exists, start fdcxpool with -H to get a handover or -k if you wish to kill it",
 				pi->processname, oldpid);
 	}
 	LOGNOTICE("Terminating old process %s pid %d", pi->processname, oldpid);
@@ -1043,7 +1043,7 @@ static bool write_pid(const char *path, proc_instance_t *pi, const pid_t pid, co
 
 static void name_process_sockname(unixsock_t *us, const proc_instance_t *pi)
 {
-	us->path = strdup(ckpool.socket_dir);
+	us->path = strdup(fdcxpool.socket_dir);
 	realloc_strcat(&us->path, pi->sockname);
 }
 
@@ -1053,8 +1053,8 @@ static void open_process_sock(const proc_instance_t *pi, unixsock_t *us)
 	us->sockd = open_unix_server(us->path);
 	if (unlikely(us->sockd < 0))
 		quit(1, "Failed to open %s socket", pi->sockname);
-	if (chown(us->path, -1, ckpool.gr_gid))
-		quit(1, "Failed to set %s to group id %d", us->path, ckpool.gr_gid);
+	if (chown(us->path, -1, fdcxpool.gr_gid))
+		quit(1, "Failed to set %s to group id %d", us->path, fdcxpool.gr_gid);
 }
 
 static void create_process_unixsock(proc_instance_t *pi)
@@ -1070,7 +1070,7 @@ static void write_namepid(proc_instance_t *pi)
 	char s[256];
 
 	pi->pid = getpid();
-	sprintf(s, "%s%s.pid", ckpool.socket_dir, pi->processname);
+	sprintf(s, "%s%s.pid", fdcxpool.socket_dir, pi->processname);
 	if (!write_pid(s, pi, pi->pid, pi->oldpid))
 		quit(1, "Failed to write %s pid %d", pi->processname, pi->pid);
 }
@@ -1079,31 +1079,31 @@ static void rm_namepid(const proc_instance_t *pi)
 {
 	char s[256];
 
-	sprintf(s, "%s%s.pid", ckpool.socket_dir, pi->processname);
+	sprintf(s, "%s%s.pid", fdcxpool.socket_dir, pi->processname);
 	unlink(s);
 }
 
 static void launch_logger(void)
 {
-	ckpool.logger = create_ckmsgq("logger", &proclog);
-	ckpool.console_logger = create_ckmsgq("conlog", &console_log);
+	fdcxpool.logger = create_ckmsgq("logger", &proclog);
+	fdcxpool.console_logger = create_ckmsgq("conlog", &console_log);
 }
 
 static void clean_up(void)
 {
-	rm_namepid(&ckpool.main);
-	dealloc(ckpool.socket_dir);
+	rm_namepid(&fdcxpool.main);
+	dealloc(fdcxpool.socket_dir);
 }
 
 static void sighandler(const int sig)
 {
 	signal(sig, SIG_IGN);
 	signal(SIGTERM, SIG_IGN);
-	ckpool_shutdown = sig;
+	fdcxpool_shutdown = sig;
 	/* Interrupt the blocking accept() in listener() without calling any
 	 * non-async-signal-safe functions. main() logs and cleans up after
 	 * join_pthread returns. */
-	shutdown(ckpool.main.us.sockd, SHUT_RDWR);
+	shutdown(fdcxpool.main.us.sockd, SHUT_RDWR);
 }
 
 
@@ -1373,17 +1373,17 @@ static void parse_btcds(yyjson_val *arr_val, const int arr_size)
 	yyjson_val *val;
 	int i;
 
-	ckpool.btcds = arr_size;
-	ckpool.btcdurl = ckzalloc(sizeof(char *) * arr_size);
-	ckpool.btcdauth = ckzalloc(sizeof(char *) * arr_size);
-	ckpool.btcdpass = ckzalloc(sizeof(char *) * arr_size);
-	ckpool.btcdnotify = ckzalloc(sizeof(bool *) * arr_size);
+	fdcxpool.btcds = arr_size;
+	fdcxpool.btcdurl = ckzalloc(sizeof(char *) * arr_size);
+	fdcxpool.btcdauth = ckzalloc(sizeof(char *) * arr_size);
+	fdcxpool.btcdpass = ckzalloc(sizeof(char *) * arr_size);
+	fdcxpool.btcdnotify = ckzalloc(sizeof(bool *) * arr_size);
 	for (i = 0; i < arr_size; i++) {
 		val = yyjson_arr_get(arr_val, i);
-		json_get_configstring(&ckpool.btcdurl[i], val, "url");
-		json_get_configstring(&ckpool.btcdauth[i], val, "auth");
-		json_get_configstring(&ckpool.btcdpass[i], val, "pass");
-		yyjson_obj_get_bool(&ckpool.btcdnotify[i], val, "notify");
+		json_get_configstring(&fdcxpool.btcdurl[i], val, "url");
+		json_get_configstring(&fdcxpool.btcdauth[i], val, "auth");
+		json_get_configstring(&fdcxpool.btcdpass[i], val, "pass");
+		yyjson_obj_get_bool(&fdcxpool.btcdnotify[i], val, "notify");
 	}
 }
 
@@ -1392,18 +1392,18 @@ static void parse_proxies(yyjson_val *arr_val, const int arr_size)
 	yyjson_val *val;
 	int i;
 
-	ckpool.proxies = arr_size;
-	ckpool.proxyurl = ckzalloc(sizeof(char *) * arr_size);
-	ckpool.proxyauth = ckzalloc(sizeof(char *) * arr_size);
-	ckpool.proxypass = ckzalloc(sizeof(char *) * arr_size);
-	ckpool.proxyjds = ckzalloc(sizeof(char *) * arr_size);
+	fdcxpool.proxies = arr_size;
+	fdcxpool.proxyurl = ckzalloc(sizeof(char *) * arr_size);
+	fdcxpool.proxyauth = ckzalloc(sizeof(char *) * arr_size);
+	fdcxpool.proxypass = ckzalloc(sizeof(char *) * arr_size);
+	fdcxpool.proxyjds = ckzalloc(sizeof(char *) * arr_size);
 	for (i = 0; i < arr_size; i++) {
 		val = yyjson_arr_get(arr_val, i);
-		json_get_configstring(&ckpool.proxyurl[i], val, "url");
-		json_get_configstring(&ckpool.proxyauth[i], val, "auth");
-		if (!yyjson_obj_get_string(&ckpool.proxypass[i], val, "pass"))
-			ckpool.proxypass[i] = strdup("");
-		yyjson_obj_get_string(&ckpool.proxyjds[i], val, "jds");
+		json_get_configstring(&fdcxpool.proxyurl[i], val, "url");
+		json_get_configstring(&fdcxpool.proxyauth[i], val, "auth");
+		if (!yyjson_obj_get_string(&fdcxpool.proxypass[i], val, "pass"))
+			fdcxpool.proxypass[i] = strdup("");
+		yyjson_obj_get_string(&fdcxpool.proxyjds[i], val, "jds");
 	}
 }
 
@@ -1434,20 +1434,20 @@ static bool parse_serverurls(yyjson_val *arr_val)
 		LOGWARNING("Serverurl array empty");
 		goto out;
 	}
-	ckpool.serverurls = arr_size;
-	ckpool.serverurl = ckalloc(sizeof(char *) * arr_size);
-	ckpool.server_highdiff = ckzalloc(sizeof(bool) * arr_size);
-	ckpool.nodeserver = ckzalloc(sizeof(bool) * arr_size);
-	ckpool.trusted = ckzalloc(sizeof(bool) * arr_size);
-	ckpool.passthroughserver = ckzalloc(sizeof(bool) * arr_size);
+	fdcxpool.serverurls = arr_size;
+	fdcxpool.serverurl = ckalloc(sizeof(char *) * arr_size);
+	fdcxpool.server_highdiff = ckzalloc(sizeof(bool) * arr_size);
+	fdcxpool.nodeserver = ckzalloc(sizeof(bool) * arr_size);
+	fdcxpool.trusted = ckzalloc(sizeof(bool) * arr_size);
+	fdcxpool.passthroughserver = ckzalloc(sizeof(bool) * arr_size);
 #ifdef HAVE_SV2
-	ckpool.server_sv2 = ckzalloc(sizeof(bool) * arr_size);
-	ckpool.server_sv2_jd = ckzalloc(sizeof(bool) * arr_size);
+	fdcxpool.server_sv2 = ckzalloc(sizeof(bool) * arr_size);
+	fdcxpool.server_sv2_jd = ckzalloc(sizeof(bool) * arr_size);
 #endif
 	for (i = 0; i < arr_size; i++) {
 		yyjson_val *val = yyjson_arr_get(arr_val, i);
 
-		if (!_yyjson_get_string(&ckpool.serverurl[i], val, "serverurl"))
+		if (!_yyjson_get_string(&fdcxpool.serverurl[i], val, "serverurl"))
 			LOGWARNING("Invalid serverurl entry number %d", i);
 	}
 	ret = true;
@@ -1498,13 +1498,13 @@ static void free_sv2_urllist(char ***urls, int *nurls)
 
 /*
  * SV2 mining/JD *server* binds are allowed only in normal pool mode or
- * btcsolo. All proxy-family modes set ckpool.proxy (proxy, userproxy,
+ * btcsolo. All proxy-family modes set fdcxpool.proxy (proxy, userproxy,
  * passthrough, node, redirector). Upstream SV2 as a *client* (ckproxy) is
  * independent of this.
  */
 static bool sv2_server_listen_allowed(void)
 {
-	return !ckpool.proxy;
+	return !fdcxpool.proxy;
 }
 
 /* True if host means "all interfaces" for clash purposes. */
@@ -1527,28 +1527,28 @@ static void check_listen_port_clashes(void)
 {
 	int i, j;
 
-	for (i = 0; i < ckpool.serverurls; i++) {
+	for (i = 0; i < fdcxpool.serverurls; i++) {
 		char *host_i = NULL, *port_i = NULL;
 		int p_i;
 
-		if (!ckpool.serverurl[i] || !ckpool.serverurl[i][0])
+		if (!fdcxpool.serverurl[i] || !fdcxpool.serverurl[i][0])
 			continue;
-		if (!extract_sockaddr(ckpool.serverurl[i], &host_i, &port_i)) {
+		if (!extract_sockaddr(fdcxpool.serverurl[i], &host_i, &port_i)) {
 			LOGWARNING("Cannot parse listen URL for clash check: %s",
-				   ckpool.serverurl[i]);
+				   fdcxpool.serverurl[i]);
 			continue;
 		}
 		p_i = atoi(port_i);
-		for (j = i + 1; j < ckpool.serverurls; j++) {
+		for (j = i + 1; j < fdcxpool.serverurls; j++) {
 			char *host_j = NULL, *port_j = NULL;
 			int p_j;
 			bool clash;
 
-			if (!ckpool.serverurl[j] || !ckpool.serverurl[j][0])
+			if (!fdcxpool.serverurl[j] || !fdcxpool.serverurl[j][0])
 				continue;
-			if (!extract_sockaddr(ckpool.serverurl[j], &host_j, &port_j)) {
+			if (!extract_sockaddr(fdcxpool.serverurl[j], &host_j, &port_j)) {
 				LOGWARNING("Cannot parse listen URL for clash check: %s",
-					   ckpool.serverurl[j]);
+					   fdcxpool.serverurl[j]);
 				continue;
 			}
 			p_j = atoi(port_j);
@@ -1564,7 +1564,7 @@ static void check_listen_port_clashes(void)
 				     "use port %d (use distinct ports for SV1 "
 				     "serverurl / SV2 sv2url / SV2 sv2jdurl, "
 				     "defaults 3333 / 3336 / 3337)",
-				     ckpool.serverurl[i], ckpool.serverurl[j], p_i);
+				     fdcxpool.serverurl[i], fdcxpool.serverurl[j], p_i);
 			}
 			dealloc(host_j);
 			dealloc(port_j);
@@ -1587,15 +1587,15 @@ static void append_sv2_serverurls(char **urls, int nurl, bool jd, int defport)
 		return;
 	}
 
-	n = ckpool.serverurls;
+	n = fdcxpool.serverurls;
 	total = n + nurl;
-	ckpool.serverurl = realloc(ckpool.serverurl, sizeof(char *) * total);
-	ckpool.server_highdiff = grow_bools(ckpool.server_highdiff, n, total);
-	ckpool.nodeserver = grow_bools(ckpool.nodeserver, n, total);
-	ckpool.trusted = grow_bools(ckpool.trusted, n, total);
-	ckpool.passthroughserver = grow_bools(ckpool.passthroughserver, n, total);
-	ckpool.server_sv2 = grow_bools(ckpool.server_sv2, n, total);
-	ckpool.server_sv2_jd = grow_bools(ckpool.server_sv2_jd, n, total);
+	fdcxpool.serverurl = realloc(fdcxpool.serverurl, sizeof(char *) * total);
+	fdcxpool.server_highdiff = grow_bools(fdcxpool.server_highdiff, n, total);
+	fdcxpool.nodeserver = grow_bools(fdcxpool.nodeserver, n, total);
+	fdcxpool.trusted = grow_bools(fdcxpool.trusted, n, total);
+	fdcxpool.passthroughserver = grow_bools(fdcxpool.passthroughserver, n, total);
+	fdcxpool.server_sv2 = grow_bools(fdcxpool.server_sv2, n, total);
+	fdcxpool.server_sv2_jd = grow_bools(fdcxpool.server_sv2_jd, n, total);
 
 	for (i = 0; i < nurl; i++) {
 		char *url;
@@ -1611,18 +1611,18 @@ static void append_sv2_serverurls(char **urls, int nurl, bool jd, int defport)
 		else
 			url = strdup(urls[i]);
 		idx = n + added;
-		ckpool.serverurl[idx] = url;
-		ckpool.server_highdiff[idx] = false;
-		ckpool.nodeserver[idx] = false;
-		ckpool.trusted[idx] = false;
-		ckpool.passthroughserver[idx] = false;
-		ckpool.server_sv2[idx] = true;
-		ckpool.server_sv2_jd[idx] = jd;
+		fdcxpool.serverurl[idx] = url;
+		fdcxpool.server_highdiff[idx] = false;
+		fdcxpool.nodeserver[idx] = false;
+		fdcxpool.trusted[idx] = false;
+		fdcxpool.passthroughserver[idx] = false;
+		fdcxpool.server_sv2[idx] = true;
+		fdcxpool.server_sv2_jd[idx] = jd;
 		added++;
 		LOGWARNING("SV2 %s listen enabled on %s",
 			   jd ? "Job Declaration" : "mining", url);
 	}
-	ckpool.serverurls = n + added;
+	fdcxpool.serverurls = n + added;
 }
 #endif
 
@@ -1644,26 +1644,26 @@ static void parse_extra_serverurls(yyjson_val *arr_val, const char *name, bool *
 		LOGWARNING("%s array empty", name);
 		return;
 	}
-	total_urls = ckpool.serverurls + arr_size;
-	ckpool.serverurl = realloc(ckpool.serverurl, sizeof(char *) * total_urls);
-	ckpool.server_highdiff = grow_bools(ckpool.server_highdiff, ckpool.serverurls, total_urls);
-	ckpool.nodeserver = grow_bools(ckpool.nodeserver, ckpool.serverurls, total_urls);
-	ckpool.trusted = grow_bools(ckpool.trusted, ckpool.serverurls, total_urls);
-	ckpool.passthroughserver = grow_bools(ckpool.passthroughserver, ckpool.serverurls, total_urls);
+	total_urls = fdcxpool.serverurls + arr_size;
+	fdcxpool.serverurl = realloc(fdcxpool.serverurl, sizeof(char *) * total_urls);
+	fdcxpool.server_highdiff = grow_bools(fdcxpool.server_highdiff, fdcxpool.serverurls, total_urls);
+	fdcxpool.nodeserver = grow_bools(fdcxpool.nodeserver, fdcxpool.serverurls, total_urls);
+	fdcxpool.trusted = grow_bools(fdcxpool.trusted, fdcxpool.serverurls, total_urls);
+	fdcxpool.passthroughserver = grow_bools(fdcxpool.passthroughserver, fdcxpool.serverurls, total_urls);
 #ifdef HAVE_SV2
-	ckpool.server_sv2 = grow_bools(ckpool.server_sv2, ckpool.serverurls, total_urls);
-	ckpool.server_sv2_jd = grow_bools(ckpool.server_sv2_jd, ckpool.serverurls, total_urls);
+	fdcxpool.server_sv2 = grow_bools(fdcxpool.server_sv2, fdcxpool.serverurls, total_urls);
+	fdcxpool.server_sv2_jd = grow_bools(fdcxpool.server_sv2_jd, fdcxpool.serverurls, total_urls);
 #endif
-	for (i = 0, j = ckpool.serverurls; j < total_urls; i++, j++) {
+	for (i = 0, j = fdcxpool.serverurls; j < total_urls; i++, j++) {
 		yyjson_val *val = yyjson_arr_get(arr_val, i);
 
-		if (!_yyjson_get_string(&ckpool.serverurl[j], val, name))
+		if (!_yyjson_get_string(&fdcxpool.serverurl[j], val, name))
 			LOGWARNING("Invalid %s entry number %d", name, i);
 		(*flags)[j] = true;
 		if (count)
 			(*count)++;
 	}
-	ckpool.serverurls = total_urls;
+	fdcxpool.serverurls = total_urls;
 }
 
 static bool parse_redirecturls(yyjson_val *arr_val)
@@ -1684,9 +1684,9 @@ static bool parse_redirecturls(yyjson_val *arr_val)
 		LOGWARNING("redirecturl array empty");
 		goto out;
 	}
-	ckpool.redirecturls = arr_size;
-	ckpool.redirecturl = ckalloc(sizeof(char *) * arr_size);
-	ckpool.redirectport = ckalloc(sizeof(char *) * arr_size);
+	fdcxpool.redirecturls = arr_size;
+	fdcxpool.redirecturl = ckalloc(sizeof(char *) * arr_size);
+	fdcxpool.redirectport = ckalloc(sizeof(char *) * arr_size);
 	for (i = 0; i < arr_size; i++) {
 		yyjson_val *val = yyjson_arr_get(arr_val, i);
 
@@ -1694,8 +1694,8 @@ static bool parse_redirecturls(yyjson_val *arr_val)
 		/* See that the url properly resolves */
 		if (!url_from_serverurl(redirecturl, url, port))
 			quit(1, "Invalid redirecturl entry %d %s", i, redirecturl);
-		ckpool.redirecturl[i] = strdup(strsep(&redirecturl, ":"));
-		ckpool.redirectport[i] = strdup(port);
+		fdcxpool.redirecturl[i] = strdup(strsep(&redirecturl, ":"));
+		fdcxpool.redirectport[i] = strdup(port);
 	}
 	ret = true;
 out:
@@ -1714,11 +1714,11 @@ static void parse_config(void)
 	/* Defaults for options where the zeroed struct is not the wanted value.
 	 * yyjson_obj_get_bool only writes when the key is present, so this
 	 * survives unless the config overrides it. */
-	ckpool.reconnect = true;
+	fdcxpool.reconnect = true;
 
-	doc = yyjson_read_file(ckpool.config, YYJSON_READ_STOP_WHEN_DONE, NULL, &err_val);
+	doc = yyjson_read_file(fdcxpool.config, YYJSON_READ_STOP_WHEN_DONE, NULL, &err_val);
 	if (!doc) {
-		LOGWARNING("Json decode error for config file %s: (%zu): %s", ckpool.config,
+		LOGWARNING("Json decode error for config file %s: (%zu): %s", fdcxpool.config,
 			   err_val.pos, err_val.msg);
 		return;
 	}
@@ -1729,66 +1729,66 @@ static void parse_config(void)
 		if (arr_size)
 			parse_btcds(arr_val, arr_size);
 	}
-	yyjson_obj_get_string(&ckpool.btcaddress, json_conf, "fdcxaddress");
-	yyjson_obj_get_string(&ckpool.btcsig, json_conf, "fdcxsig");
-	if (ckpool.btcsig && strlen(ckpool.btcsig) > 38) {
-		LOGWARNING("Signature %s too long, truncating to 38 bytes", ckpool.btcsig);
-		ckpool.btcsig[38] = '\0';
+	yyjson_obj_get_string(&fdcxpool.btcaddress, json_conf, "fdcxaddress");
+	yyjson_obj_get_string(&fdcxpool.btcsig, json_conf, "fdcxsig");
+	if (fdcxpool.btcsig && strlen(fdcxpool.btcsig) > 38) {
+		LOGWARNING("Signature %s too long, truncating to 38 bytes", fdcxpool.btcsig);
+		fdcxpool.btcsig[38] = '\0';
 	}
-	yyjson_obj_get_int(&ckpool.blockpoll, json_conf, "blockpoll");
-	yyjson_obj_get_int(&ckpool.nonce1length, json_conf, "nonce1length");
-	yyjson_obj_get_int(&ckpool.nonce2length, json_conf, "nonce2length");
-	yyjson_obj_get_int(&ckpool.update_interval, json_conf, "update_interval");
+	yyjson_obj_get_int(&fdcxpool.blockpoll, json_conf, "blockpoll");
+	yyjson_obj_get_int(&fdcxpool.nonce1length, json_conf, "nonce1length");
+	yyjson_obj_get_int(&fdcxpool.nonce2length, json_conf, "nonce2length");
+	yyjson_obj_get_int(&fdcxpool.update_interval, json_conf, "update_interval");
 	yyjson_obj_get_string(&vmask, json_conf, "version_mask");
 	if (vmask && strlen(vmask) && validhex(vmask))
-		sscanf(vmask, "%x", &ckpool.version_mask);
+		sscanf(vmask, "%x", &fdcxpool.version_mask);
 	else
-		ckpool.version_mask = 0x1fffe000;
+		fdcxpool.version_mask = 0x1fffe000;
 	dealloc(vmask);
 
 	/* Default don't drop idle clients */
-	yyjson_obj_get_int(&ckpool.dropidle, json_conf, "dropidle");
+	yyjson_obj_get_int(&fdcxpool.dropidle, json_conf, "dropidle");
 	/* Look for an array first and then a single entry */
 	arr_val = yyjson_obj_get(json_conf, "serverurl");
 	if (!parse_serverurls(arr_val)) {
 		if (yyjson_obj_get_string(&url, json_conf, "serverurl")) {
-			ckpool.serverurl = ckalloc(sizeof(char *));
-			ckpool.serverurl[0] = url;
-			ckpool.serverurls = 1;
-			ckpool.server_highdiff = ckzalloc(sizeof(bool));
-			ckpool.nodeserver = ckzalloc(sizeof(bool));
-			ckpool.trusted = ckzalloc(sizeof(bool));
-			ckpool.passthroughserver = ckzalloc(sizeof(bool));
+			fdcxpool.serverurl = ckalloc(sizeof(char *));
+			fdcxpool.serverurl[0] = url;
+			fdcxpool.serverurls = 1;
+			fdcxpool.server_highdiff = ckzalloc(sizeof(bool));
+			fdcxpool.nodeserver = ckzalloc(sizeof(bool));
+			fdcxpool.trusted = ckzalloc(sizeof(bool));
+			fdcxpool.passthroughserver = ckzalloc(sizeof(bool));
 #ifdef HAVE_SV2
-			ckpool.server_sv2 = ckzalloc(sizeof(bool));
-			ckpool.server_sv2_jd = ckzalloc(sizeof(bool));
+			fdcxpool.server_sv2 = ckzalloc(sizeof(bool));
+			fdcxpool.server_sv2_jd = ckzalloc(sizeof(bool));
 #endif
 		}
 	}
 	arr_val = yyjson_obj_get(json_conf, "nodeserver");
-	parse_extra_serverurls(arr_val, "nodeserver", &ckpool.nodeserver, &ckpool.nodeservers);
+	parse_extra_serverurls(arr_val, "nodeserver", &fdcxpool.nodeserver, &fdcxpool.nodeservers);
 	arr_val = yyjson_obj_get(json_conf, "trusted");
-	parse_extra_serverurls(arr_val, "trusted", &ckpool.trusted, NULL);
+	parse_extra_serverurls(arr_val, "trusted", &fdcxpool.trusted, NULL);
 	arr_val = yyjson_obj_get(json_conf, "passthroughserver");
-	parse_extra_serverurls(arr_val, "passthroughserver", &ckpool.passthroughserver,
-			       &ckpool.passthroughservers);
-	yyjson_obj_get_string(&ckpool.upstream, json_conf, "upstream");
-	yyjson_obj_get_int64(&ckpool.mindiff, json_conf, "mindiff");
-	yyjson_obj_get_int64(&ckpool.startdiff, json_conf, "startdiff");
+	parse_extra_serverurls(arr_val, "passthroughserver", &fdcxpool.passthroughserver,
+			       &fdcxpool.passthroughservers);
+	yyjson_obj_get_string(&fdcxpool.upstream, json_conf, "upstream");
+	yyjson_obj_get_int64(&fdcxpool.mindiff, json_conf, "mindiff");
+	yyjson_obj_get_int64(&fdcxpool.startdiff, json_conf, "startdiff");
 	yyjson_obj_get_int64(&fdcxpool.highdiff, json_conf, "highdiff");
-	yyjson_obj_get_int64(&ckpool.maxdiff, json_conf, "maxdiff");
-	yyjson_obj_get_string(&ckpool.logdir, json_conf, "logdir");
-	yyjson_obj_get_int(&ckpool.maxclients, json_conf, "maxclients");
-	yyjson_obj_get_int64(&ckpool.maxsendqueue, json_conf, "maxsendqueue");
-	yyjson_obj_get_int(&ckpool.maxusers, json_conf, "maxusers");
-	yyjson_obj_get_int(&ckpool.maxsubclients, json_conf, "maxsubclients");
-	yyjson_obj_get_bool(&ckpool.reconnect, json_conf, "reconnect");
-	yyjson_obj_get_double(&ckpool.donation, json_conf, "donation");
+	yyjson_obj_get_int64(&fdcxpool.maxdiff, json_conf, "maxdiff");
+	yyjson_obj_get_string(&fdcxpool.logdir, json_conf, "logdir");
+	yyjson_obj_get_int(&fdcxpool.maxclients, json_conf, "maxclients");
+	yyjson_obj_get_int64(&fdcxpool.maxsendqueue, json_conf, "maxsendqueue");
+	yyjson_obj_get_int(&fdcxpool.maxusers, json_conf, "maxusers");
+	yyjson_obj_get_int(&fdcxpool.maxsubclients, json_conf, "maxsubclients");
+	yyjson_obj_get_bool(&fdcxpool.reconnect, json_conf, "reconnect");
+	yyjson_obj_get_double(&fdcxpool.donation, json_conf, "donation");
 	/* Avoid dust-sized donations */
-	if (ckpool.donation < 0.1)
-		ckpool.donation = 0;
-	else if (ckpool.donation > 99.9)
-		ckpool.donation = 99.9;
+	if (fdcxpool.donation < 0.1)
+		fdcxpool.donation = 0;
+	else if (fdcxpool.donation > 99.9)
+		fdcxpool.donation = 99.9;
 	arr_val = yyjson_obj_get(json_conf, "proxy");
 	if (arr_val && yyjson_is_arr(arr_val)) {
 		arr_size = yyjson_arr_size(arr_val);
@@ -1798,43 +1798,43 @@ static void parse_config(void)
 	arr_val = yyjson_obj_get(json_conf, "redirecturl");
 	if (arr_val)
 		parse_redirecturls(arr_val);
-	yyjson_obj_get_string(&ckpool.zmqblock, json_conf, "zmqblock");
-	yyjson_obj_get_string(&ckpool.ipcmining, json_conf, "ipcmining");
+	yyjson_obj_get_string(&fdcxpool.zmqblock, json_conf, "zmqblock");
+	yyjson_obj_get_string(&fdcxpool.ipcmining, json_conf, "ipcmining");
 #ifdef HAVE_SV2
 	/* Prefer array form (like serverurl); fall back to a single string. */
 	arr_val = yyjson_obj_get(json_conf, "sv2url");
-	if (!parse_sv2_urllist(arr_val, &ckpool.sv2url, &ckpool.sv2urls, "sv2url")) {
+	if (!parse_sv2_urllist(arr_val, &fdcxpool.sv2url, &fdcxpool.sv2urls, "sv2url")) {
 		if (yyjson_obj_get_string(&url, json_conf, "sv2url")) {
-			ckpool.sv2url = ckalloc(sizeof(char *));
-			ckpool.sv2url[0] = url;
-			ckpool.sv2urls = 1;
+			fdcxpool.sv2url = ckalloc(sizeof(char *));
+			fdcxpool.sv2url[0] = url;
+			fdcxpool.sv2urls = 1;
 		}
 	}
 	arr_val = yyjson_obj_get(json_conf, "sv2jdurl");
-	if (!parse_sv2_urllist(arr_val, &ckpool.sv2jdurl, &ckpool.sv2jdurls, "sv2jdurl")) {
+	if (!parse_sv2_urllist(arr_val, &fdcxpool.sv2jdurl, &fdcxpool.sv2jdurls, "sv2jdurl")) {
 		if (yyjson_obj_get_string(&url, json_conf, "sv2jdurl")) {
-			ckpool.sv2jdurl = ckalloc(sizeof(char *));
-			ckpool.sv2jdurl[0] = url;
-			ckpool.sv2jdurls = 1;
+			fdcxpool.sv2jdurl = ckalloc(sizeof(char *));
+			fdcxpool.sv2jdurl[0] = url;
+			fdcxpool.sv2jdurls = 1;
 		}
 	}
-	yyjson_obj_get_string(&ckpool.sv2_authority_key, json_conf, "sv2_authority_key");
-	yyjson_obj_get_string(&ckpool.sv2_static_key, json_conf, "sv2_static_key");
+	yyjson_obj_get_string(&fdcxpool.sv2_authority_key, json_conf, "sv2_authority_key");
+	yyjson_obj_get_string(&fdcxpool.sv2_static_key, json_conf, "sv2_static_key");
 	/*
 	 * SV2 *server* listen (sv2url / sv2jdurl) is pool or btcsolo only.
 	 * Proxy, userproxy, passthrough, node, and redirector all set
-	 * ckpool.proxy — drop SV2 binds there (upstream SV2 client is separate).
+	 * fdcxpool.proxy — drop SV2 binds there (upstream SV2 client is separate).
 	 */
 	if (!sv2_server_listen_allowed()) {
-		if (ckpool.sv2urls) {
+		if (fdcxpool.sv2urls) {
 			LOGWARNING("Ignoring sv2url: SV2 server listen is pool/solo only "
 				   "(not proxy/passthrough/node/redirector/userproxy)");
-			free_sv2_urllist(&ckpool.sv2url, &ckpool.sv2urls);
+			free_sv2_urllist(&fdcxpool.sv2url, &fdcxpool.sv2urls);
 		}
-		if (ckpool.sv2jdurls) {
+		if (fdcxpool.sv2jdurls) {
 			LOGWARNING("Ignoring sv2jdurl: SV2 server listen is pool/solo only "
 				   "(not proxy/passthrough/node/redirector/userproxy)");
-			free_sv2_urllist(&ckpool.sv2jdurl, &ckpool.sv2jdurls);
+			free_sv2_urllist(&fdcxpool.sv2jdurl, &fdcxpool.sv2jdurls);
 		}
 	}
 #endif
@@ -1848,7 +1848,7 @@ static void manage_old_instance(proc_instance_t *pi)
 	char path[256];
 	FILE *fp;
 
-	sprintf(path, "%s%s.pid", ckpool.socket_dir, pi->processname);
+	sprintf(path, "%s%s.pid", fdcxpool.socket_dir, pi->processname);
 	if (!stat(path, &statbuf)) {
 		int oldpid, ret;
 
@@ -1956,16 +1956,16 @@ static void validate_jd_config(void)
 {
 	int i;
 
-	if (!ckpool.proxyjds)
+	if (!fdcxpool.proxyjds)
 		return;
-	for (i = 0; i < ckpool.proxies; i++) {
-		const char *url = ckpool.proxyurl[i];
+	for (i = 0; i < fdcxpool.proxies; i++) {
+		const char *url = fdcxpool.proxyurl[i];
 
-		if (!ckpool.proxyjds[i])
+		if (!fdcxpool.proxyjds[i])
 			continue;
-		if (!ckpool.proxy) {
+		if (!fdcxpool.proxy) {
 			quit(1, "proxy[%d] has a jds entry but %s is not running as a proxy",
-			     i, ckpool.name);
+			     i, fdcxpool.name);
 		}
 #ifndef HAVE_CAPNP
 		quit(1, "proxy[%d] has a jds entry but this build has no mining IPC support "
@@ -1977,7 +1977,7 @@ static void validate_jd_config(void)
 			quit(1, "proxy[%d] jds requires an SV2 (stratum2+tcp://) url, not %s",
 			     i, url);
 		}
-		if (!ckpool.ipcmining) {
+		if (!fdcxpool.ipcmining) {
 			quit(1, "proxy[%d] has a jds entry but no ipcmining socket is configured; "
 			     "job declaration builds templates from the Bitcoin Core mining IPC",
 			     i);
@@ -1989,13 +1989,13 @@ static void report_config(void)
 {
 	int i;
 
-	printf("mode = %s\n", ckpool.proxy ? (ckpool.userproxy ? "userproxy" :
-		ckpool.passthrough ? (ckpool.node ? "node" : "passthrough") :
-		ckpool.redirector ? "redirector" : "proxy") :
-		ckpool.btcsolo ? "btcsolo" : "pool");
-	printf("name = %s\n", ckpool.name);
-	printf("config = %s\n", ckpool.config ? ckpool.config : "(none)");
-	printf("trusted_remote = %d\n", ckpool.remote);
+	printf("mode = %s\n", fdcxpool.proxy ? (fdcxpool.userproxy ? "userproxy" :
+		fdcxpool.passthrough ? (fdcxpool.node ? "node" : "passthrough") :
+		fdcxpool.redirector ? "redirector" : "proxy") :
+		fdcxpool.btcsolo ? "btcsolo" : "pool");
+	printf("name = %s\n", fdcxpool.name);
+	printf("config = %s\n", fdcxpool.config ? fdcxpool.config : "(none)");
+	printf("trusted_remote = %d\n", fdcxpool.remote);
 	printf("sv2_compiled = %d\n",
 #ifdef HAVE_SV2
 	       1
@@ -2004,47 +2004,47 @@ static void report_config(void)
 #endif
 	       );
 
-	printf("fdcxaddress = %s\n", ckpool.btcaddress ? ckpool.btcaddress : "(none)");
-	printf("fdcxsig = %s\n", ckpool.btcsig ? ckpool.btcsig : "(none)");
-	printf("donation = %.2f\n", ckpool.donation);
+	printf("fdcxaddress = %s\n", fdcxpool.btcaddress ? fdcxpool.btcaddress : "(none)");
+	printf("fdcxsig = %s\n", fdcxpool.btcsig ? fdcxpool.btcsig : "(none)");
+	printf("donation = %.2f\n", fdcxpool.donation);
 
-	printf("mindiff = %"PRId64"\n", ckpool.mindiff);
-	printf("startdiff = %"PRId64"\n", ckpool.startdiff);
+	printf("mindiff = %"PRId64"\n", fdcxpool.mindiff);
+	printf("startdiff = %"PRId64"\n", fdcxpool.startdiff);
 	printf("highdiff = %"PRId64"\n", fdcxpool.highdiff);
-	printf("maxdiff = %"PRId64"\n", ckpool.maxdiff);
-	printf("nonce1length = %d\n", ckpool.nonce1length);
-	printf("nonce2length = %d\n", ckpool.nonce2length);
-	printf("update_interval = %d\n", ckpool.update_interval);
-	printf("blockpoll = %d\n", ckpool.blockpoll);
-	printf("dropidle = %d\n", ckpool.dropidle);
+	printf("maxdiff = %"PRId64"\n", fdcxpool.maxdiff);
+	printf("nonce1length = %d\n", fdcxpool.nonce1length);
+	printf("nonce2length = %d\n", fdcxpool.nonce2length);
+	printf("update_interval = %d\n", fdcxpool.update_interval);
+	printf("blockpoll = %d\n", fdcxpool.blockpoll);
+	printf("dropidle = %d\n", fdcxpool.dropidle);
 	/* Resolved against the open file limit after this point, 0 = automatic. */
-	printf("maxclients = %d\n", ckpool.maxclients);
-	printf("maxsendqueue = %"PRId64"\n", ckpool.maxsendqueue);
-	printf("maxusers = %d\n", ckpool.maxusers);
-	printf("maxsubclients = %d\n", ckpool.maxsubclients);
-	printf("reconnect = %s\n", ckpool.reconnect ? "true" : "false");
+	printf("maxclients = %d\n", fdcxpool.maxclients);
+	printf("maxsendqueue = %"PRId64"\n", fdcxpool.maxsendqueue);
+	printf("maxusers = %d\n", fdcxpool.maxusers);
+	printf("maxsubclients = %d\n", fdcxpool.maxsubclients);
+	printf("reconnect = %s\n", fdcxpool.reconnect ? "true" : "false");
 
-	printf("logdir = %s\n", ckpool.logdir);
-	printf("socket_dir = %s\n", ckpool.socket_dir);
-	printf("loglevel = %d\n", ckpool.loglevel);
-	printf("logshares = %d\n", ckpool.logshares);
-	printf("zmqblock = %s\n", ckpool.zmqblock);
+	printf("logdir = %s\n", fdcxpool.logdir);
+	printf("socket_dir = %s\n", fdcxpool.socket_dir);
+	printf("loglevel = %d\n", fdcxpool.loglevel);
+	printf("logshares = %d\n", fdcxpool.logshares);
+	printf("zmqblock = %s\n", fdcxpool.zmqblock);
 
-	printf("fdcxds = %d\n", ckpool.btcds);
-	for (i = 0; i < ckpool.btcds; i++) {
+	printf("fdcxds = %d\n", fdcxpool.btcds);
+	for (i = 0; i < fdcxpool.btcds; i++) {
 		printf("fdcxdurl[%d] = %s notify=%d\n", i,
-		       ckpool.btcdurl[i] ? ckpool.btcdurl[i] : "(null)",
-		       ckpool.btcdnotify ? ckpool.btcdnotify[i] : 0);
+		       fdcxpool.btcdurl[i] ? fdcxpool.btcdurl[i] : "(null)",
+		       fdcxpool.btcdnotify ? fdcxpool.btcdnotify[i] : 0);
 	}
 
-	printf("serverurls = %d\n", ckpool.serverurls);
-	for (i = 0; i < ckpool.serverurls; i++) {
+	printf("serverurls = %d\n", fdcxpool.serverurls);
+	for (i = 0; i < fdcxpool.serverurls; i++) {
 		const char *kind = "sv1";
 		bool highdiff;
 
 #ifdef HAVE_SV2
-		if (ckpool.server_sv2 && ckpool.server_sv2[i]) {
-			if (ckpool.server_sv2_jd && ckpool.server_sv2_jd[i])
+		if (fdcxpool.server_sv2 && fdcxpool.server_sv2[i]) {
+			if (fdcxpool.server_sv2_jd && fdcxpool.server_sv2_jd[i])
 				kind = "sv2jd";
 			else
 				kind = "sv2";
@@ -2056,35 +2056,35 @@ static void report_config(void)
 		 * apply the same rule it does rather than report the zeroed
 		 * array. Keep the two in step: see connector().
 		 */
-		highdiff = ckpool.server_highdiff && ckpool.server_highdiff[i];
-		if (port_from_serverurl(ckpool.serverurl[i]) > 4000)
+		highdiff = fdcxpool.server_highdiff && fdcxpool.server_highdiff[i];
+		if (port_from_serverurl(fdcxpool.serverurl[i]) > 4000)
 			highdiff = true;
 		printf("serverurl[%d] = %s type=%s highdiff=%d node=%d trusted=%d passthrough=%d\n", i,
-		       ckpool.serverurl[i] ? ckpool.serverurl[i] : "(null)", kind,
+		       fdcxpool.serverurl[i] ? fdcxpool.serverurl[i] : "(null)", kind,
 		       highdiff,
-		       ckpool.nodeserver ? ckpool.nodeserver[i] : 0,
-		       ckpool.trusted ? ckpool.trusted[i] : 0,
-		       ckpool.passthroughserver ? ckpool.passthroughserver[i] : 0);
+		       fdcxpool.nodeserver ? fdcxpool.nodeserver[i] : 0,
+		       fdcxpool.trusted ? fdcxpool.trusted[i] : 0,
+		       fdcxpool.passthroughserver ? fdcxpool.passthroughserver[i] : 0);
 	}
 #ifdef HAVE_SV2
-	printf("sv2urls = %d\n", ckpool.sv2urls);
-	printf("sv2jdurls = %d\n", ckpool.sv2jdurls);
-	if (ckpool.sv2urls || ckpool.sv2jdurls) {
-		printf("sv2_authority_key = %s\n", ckpool.sv2_authority_key);
-		printf("sv2_static_key = %s\n", ckpool.sv2_static_key);
+	printf("sv2urls = %d\n", fdcxpool.sv2urls);
+	printf("sv2jdurls = %d\n", fdcxpool.sv2jdurls);
+	if (fdcxpool.sv2urls || fdcxpool.sv2jdurls) {
+		printf("sv2_authority_key = %s\n", fdcxpool.sv2_authority_key);
+		printf("sv2_static_key = %s\n", fdcxpool.sv2_static_key);
 	}
 #endif
-	printf("upstream = %s\n", ckpool.upstream ? ckpool.upstream : "(none)");
-	printf("ipcmining = %s\n", ckpool.ipcmining ? ckpool.ipcmining : "(none)");
-	printf("proxies = %d\n", ckpool.proxies);
-	for (i = 0; i < ckpool.proxies; i++) {
-		printf("proxyurl[%d] = %s jds=%s\n", i, ckpool.proxyurl[i],
-		       ckpool.proxyjds && ckpool.proxyjds[i] ? ckpool.proxyjds[i] : "(none)");
+	printf("upstream = %s\n", fdcxpool.upstream ? fdcxpool.upstream : "(none)");
+	printf("ipcmining = %s\n", fdcxpool.ipcmining ? fdcxpool.ipcmining : "(none)");
+	printf("proxies = %d\n", fdcxpool.proxies);
+	for (i = 0; i < fdcxpool.proxies; i++) {
+		printf("proxyurl[%d] = %s jds=%s\n", i, fdcxpool.proxyurl[i],
+		       fdcxpool.proxyjds && fdcxpool.proxyjds[i] ? fdcxpool.proxyjds[i] : "(none)");
 	}
-	printf("redirecturls = %d\n", ckpool.redirecturls);
-	for (i = 0; i < ckpool.redirecturls; i++)
-		printf("redirecturl[%d] = %s:%s\n", i, ckpool.redirecturl[i],
-		       ckpool.redirectport[i]);
+	printf("redirecturls = %d\n", fdcxpool.redirecturls);
+	for (i = 0; i < fdcxpool.redirecturls; i++)
+		printf("redirecturl[%d] = %s:%s\n", i, fdcxpool.redirecturl[i],
+		       fdcxpool.redirectport[i]);
 }
 
 int main(int argc, char **argv)
@@ -2097,37 +2097,37 @@ int main(int argc, char **argv)
 	/* Make significant floating point errors fatal to avoid subtle bugs being missed */
 	feenableexcept(FE_DIVBYZERO | FE_INVALID);
 
-	ckpool.starttime = time(NULL);
-	ckpool.startpid = getpid();
-	ckpool.loglevel = LOG_NOTICE;
-	ckpool.initial_args = ckalloc(sizeof(char *) * (argc + 2)); /* Leave room for extra -H */
-	for (ckpool.args = 0; ckpool.args < argc; ckpool.args++)
-		ckpool.initial_args[ckpool.args] = strdup(argv[ckpool.args]);
-	ckpool.initial_args[ckpool.args] = NULL;
+	fdcxpool.starttime = time(NULL);
+	fdcxpool.startpid = getpid();
+	fdcxpool.loglevel = LOG_NOTICE;
+	fdcxpool.initial_args = ckalloc(sizeof(char *) * (argc + 2)); /* Leave room for extra -H */
+	for (fdcxpool.args = 0; fdcxpool.args < argc; fdcxpool.args++)
+		fdcxpool.initial_args[fdcxpool.args] = strdup(argv[fdcxpool.args]);
+	fdcxpool.initial_args[fdcxpool.args] = NULL;
 
 	appname = basename(argv[0]);
 	if (!strcmp(appname, "ckproxy"))
-		ckpool.proxy = true;
+		fdcxpool.proxy = true;
 
 	while ((c = getopt_long(argc, argv, "Bc:Dd:g:HhkLl:Nn:PpqRS:s:Ttu", long_options, &i)) != -1) {
 		switch (c) {
 			case 'B':
-				if (ckpool.proxy)
+				if (fdcxpool.proxy)
 					quit(1, "Cannot set both proxy and btcsolo mode");
-				ckpool.btcsolo = true;
+				fdcxpool.btcsolo = true;
 				break;
 			case 'c':
-				ckpool.config = optarg;
+				fdcxpool.config = optarg;
 				break;
 			case 'D':
-				ckpool.daemon = true;
+				fdcxpool.daemon = true;
 				break;
 			case 'g':
-				ckpool.grpnam = optarg;
+				fdcxpool.grpnam = optarg;
 				break;
 			case 'H':
 				fdcxpool.handover = true;
-				ckpool.killold = true;
+				fdcxpool.killold = true;
 				break;
 			case 'h':
 				for (j = 0; long_options[j].val; j++) {
@@ -2147,173 +2147,173 @@ int main(int argc, char **argv)
 				}
 				exit(0);
 			case 'k':
-				ckpool.killold = true;
+				fdcxpool.killold = true;
 				break;
 			case 'L':
-				ckpool.logshares = true;
+				fdcxpool.logshares = true;
 				break;
 			case 'l':
-				ckpool.loglevel = atoi(optarg);
-				if (ckpool.loglevel < LOG_EMERG || ckpool.loglevel > LOG_DEBUG) {
+				fdcxpool.loglevel = atoi(optarg);
+				if (fdcxpool.loglevel < LOG_EMERG || fdcxpool.loglevel > LOG_DEBUG) {
 					quit(1, "Invalid loglevel (range %d - %d): %d",
-					     LOG_EMERG, LOG_DEBUG, ckpool.loglevel);
+					     LOG_EMERG, LOG_DEBUG, fdcxpool.loglevel);
 				}
 				break;
 			case 'N':
-				if (ckpool.proxy || ckpool.redirector || ckpool.userproxy || ckpool.passthrough)
+				if (fdcxpool.proxy || fdcxpool.redirector || fdcxpool.userproxy || fdcxpool.passthrough)
 					quit(1, "Cannot set another proxy type or redirector and node mode");
-				ckpool.proxy = ckpool.passthrough = ckpool.node = true;
+				fdcxpool.proxy = fdcxpool.passthrough = fdcxpool.node = true;
 				break;
 			case 'n':
-				ckpool.name = optarg;
+				fdcxpool.name = optarg;
 				break;
 			case 'P':
-				if (ckpool.proxy || ckpool.redirector || ckpool.userproxy || ckpool.node)
+				if (fdcxpool.proxy || fdcxpool.redirector || fdcxpool.userproxy || fdcxpool.node)
 					quit(1, "Cannot set another proxy type or redirector and passthrough mode");
-				ckpool.proxy = ckpool.passthrough = true;
+				fdcxpool.proxy = fdcxpool.passthrough = true;
 				break;
 			case 'p':
-				if (ckpool.passthrough || ckpool.redirector || ckpool.userproxy || ckpool.node)
+				if (fdcxpool.passthrough || fdcxpool.redirector || fdcxpool.userproxy || fdcxpool.node)
 					quit(1, "Cannot set another proxy type or redirector and proxy mode");
-				ckpool.proxy = true;
+				fdcxpool.proxy = true;
 				break;
 			case 'q':
-				ckpool.quiet = true;
+				fdcxpool.quiet = true;
 				break;
 			case 'R':
-				if (ckpool.proxy || ckpool.passthrough || ckpool.userproxy || ckpool.node)
+				if (fdcxpool.proxy || fdcxpool.passthrough || fdcxpool.userproxy || fdcxpool.node)
 					quit(1, "Cannot set a proxy type or passthrough and redirector modes");
-				ckpool.proxy = ckpool.passthrough = ckpool.redirector = true;
+				fdcxpool.proxy = fdcxpool.passthrough = fdcxpool.redirector = true;
 				break;
 			case 's':
-				ckpool.socket_dir = strdup(optarg);
+				fdcxpool.socket_dir = strdup(optarg);
 				break;
 			case 'T':
-				ckpool.testconfig = true;
+				fdcxpool.testconfig = true;
 				/* Make the config aborts that pass status 0 fail */
 				quit_zero_is_failure = true;
 				break;
 			case 't':
-				if (ckpool.proxy)
+				if (fdcxpool.proxy)
 					quit(1, "Cannot set a proxy type and trusted remote mode");
-				ckpool.remote = true;
+				fdcxpool.remote = true;
 				break;
 			case 'u':
-				if (ckpool.proxy || ckpool.redirector || ckpool.passthrough || ckpool.node)
+				if (fdcxpool.proxy || fdcxpool.redirector || fdcxpool.passthrough || fdcxpool.node)
 					quit(1, "Cannot set both userproxy and another proxy type or redirector");
-				ckpool.userproxy = ckpool.proxy = true;
+				fdcxpool.userproxy = fdcxpool.proxy = true;
 				break;
 		}
 	}
 
-	if (!ckpool.name) {
-		if (ckpool.node)
-			ckpool.name = "fdcxnode";
-		else if (ckpool.redirector)
-			ckpool.name = "fdcxredirector";
-		else if (ckpool.passthrough)
-			ckpool.name = "fdcxpassthrough";
-		else if (ckpool.proxy)
-			ckpool.name = "fdcxproxy";
+	if (!fdcxpool.name) {
+		if (fdcxpool.node)
+			fdcxpool.name = "fdcxnode";
+		else if (fdcxpool.redirector)
+			fdcxpool.name = "fdcxredirector";
+		else if (fdcxpool.passthrough)
+			fdcxpool.name = "fdcxpassthrough";
+		else if (fdcxpool.proxy)
+			fdcxpool.name = "fdcxproxy";
 		else
-			ckpool.name = "fdcxpool";
+			fdcxpool.name = "fdcxpool";
 	}
-	snprintf(buf, 15, "%s", ckpool.name);
+	snprintf(buf, 15, "%s", fdcxpool.name);
 	prctl(PR_SET_NAME, buf, 0, 0, 0);
 	memset(buf, 0, 15);
 
-	if (ckpool.grpnam) {
-		struct group *group = getgrnam(ckpool.grpnam);
+	if (fdcxpool.grpnam) {
+		struct group *group = getgrnam(fdcxpool.grpnam);
 
 		if (!group)
-			quit(1, "Failed to find group %s", ckpool.grpnam);
-		ckpool.gr_gid = group->gr_gid;
+			quit(1, "Failed to find group %s", fdcxpool.grpnam);
+		fdcxpool.gr_gid = group->gr_gid;
 	} else
-		ckpool.gr_gid = getegid();
+		fdcxpool.gr_gid = getegid();
 
-	if (!ckpool.config) {
-		ckpool.config = strdup(ckpool.name);
-		realloc_strcat(&ckpool.config, ".conf");
+	if (!fdcxpool.config) {
+		fdcxpool.config = strdup(fdcxpool.name);
+		realloc_strcat(&fdcxpool.config, ".conf");
 	}
-	if (!ckpool.socket_dir) {
-		ckpool.socket_dir = strdup("/tmp/");
-		realloc_strcat(&ckpool.socket_dir, ckpool.name);
+	if (!fdcxpool.socket_dir) {
+		fdcxpool.socket_dir = strdup("/tmp/");
+		realloc_strcat(&fdcxpool.socket_dir, fdcxpool.name);
 	}
-	trail_slash(&ckpool.socket_dir);
+	trail_slash(&fdcxpool.socket_dir);
 
 	/* Ignore sigpipe */
 	signal(SIGPIPE, SIG_IGN);
 
 	/* A config test must not leave anything behind on the filesystem. */
-	if (!ckpool.testconfig) {
-		ret = mkdir(ckpool.socket_dir, 0750);
+	if (!fdcxpool.testconfig) {
+		ret = mkdir(fdcxpool.socket_dir, 0750);
 		if (ret && errno != EEXIST)
-			quit(1, "Failed to make directory %s", ckpool.socket_dir);
+			quit(1, "Failed to make directory %s", fdcxpool.socket_dir);
 	}
 
 	parse_config();
 	/* Set defaults if not found in config file */
-	if (!ckpool.btcds) {
-		ckpool.btcds = 1;
-		ckpool.btcdurl = ckzalloc(sizeof(char *));
-		ckpool.btcdauth = ckzalloc(sizeof(char *));
-		ckpool.btcdpass = ckzalloc(sizeof(char *));
-		ckpool.btcdnotify = ckzalloc(sizeof(bool));
+	if (!fdcxpool.btcds) {
+		fdcxpool.btcds = 1;
+		fdcxpool.btcdurl = ckzalloc(sizeof(char *));
+		fdcxpool.btcdauth = ckzalloc(sizeof(char *));
+		fdcxpool.btcdpass = ckzalloc(sizeof(char *));
+		fdcxpool.btcdnotify = ckzalloc(sizeof(bool));
 	}
-	for (i = 0; i < ckpool.btcds; i++) {
-		if (!ckpool.btcdurl[i])
-			ckpool.btcdurl[i] = strdup("localhost:8332");
-		if (!ckpool.btcdauth[i])
-			ckpool.btcdauth[i] = strdup("user");
-		if (!ckpool.btcdpass[i])
-			ckpool.btcdpass[i] = strdup("pass");
+	for (i = 0; i < fdcxpool.btcds; i++) {
+		if (!fdcxpool.btcdurl[i])
+			fdcxpool.btcdurl[i] = strdup("localhost:8332");
+		if (!fdcxpool.btcdauth[i])
+			fdcxpool.btcdauth[i] = strdup("user");
+		if (!fdcxpool.btcdpass[i])
+			fdcxpool.btcdpass[i] = strdup("pass");
 	}
 
-	ckpool.donaddress = "bc1q28kkr5hk4gnqe3evma6runjrd2pvqyp8fpwfzu";
+	fdcxpool.donaddress = "bc1q28kkr5hk4gnqe3evma6runjrd2pvqyp8fpwfzu";
 
 	/* Donations on testnet are meaningless but required for complete
 	 * testing. Testnet and regtest addresses */
-	ckpool.tndonaddress = "tb1qdxclx2qxdh0g67j27v6y6ls0xm9cl2w2xktjq2";
-	ckpool.rtdonaddress = "bcrt1qlk935ze2fsu86zjp395uvtegztrkaezawxx0wf";
+	fdcxpool.tndonaddress = "tb1qdxclx2qxdh0g67j27v6y6ls0xm9cl2w2xktjq2";
+	fdcxpool.rtdonaddress = "bcrt1qlk935ze2fsu86zjp395uvtegztrkaezawxx0wf";
 
-	if (!ckpool.btcaddress && !ckpool.btcsolo && !ckpool.proxy)
+	if (!fdcxpool.btcaddress && !fdcxpool.btcsolo && !fdcxpool.proxy)
 		quit(0, "Non solo mining must have a btcaddress in config, aborting!");
-	if (!ckpool.blockpoll)
-		ckpool.blockpoll = 100;
-	if (!ckpool.nonce1length)
-		ckpool.nonce1length = 4;
-	else if (ckpool.nonce1length < 2 || ckpool.nonce1length > 8)
-		quit(0, "Invalid nonce1length %d specified, must be 2~8", ckpool.nonce1length);
-	if (!ckpool.nonce2length) {
+	if (!fdcxpool.blockpoll)
+		fdcxpool.blockpoll = 100;
+	if (!fdcxpool.nonce1length)
+		fdcxpool.nonce1length = 4;
+	else if (fdcxpool.nonce1length < 2 || fdcxpool.nonce1length > 8)
+		quit(0, "Invalid nonce1length %d specified, must be 2~8", fdcxpool.nonce1length);
+	if (!fdcxpool.nonce2length) {
 		/* nonce2length is zero by default in proxy mode */
-		if (!ckpool.proxy)
-			ckpool.nonce2length = 8;
-	} else if (ckpool.nonce2length < 2 || ckpool.nonce2length > 8)
-		quit(0, "Invalid nonce2length %d specified, must be 2~8", ckpool.nonce2length);
-	if (!ckpool.update_interval)
-		ckpool.update_interval = 30;
+		if (!fdcxpool.proxy)
+			fdcxpool.nonce2length = 8;
+	} else if (fdcxpool.nonce2length < 2 || fdcxpool.nonce2length > 8)
+		quit(0, "Invalid nonce2length %d specified, must be 2~8", fdcxpool.nonce2length);
+	if (!fdcxpool.update_interval)
+		fdcxpool.update_interval = 30;
 	/* Unlike maxclients, subclient instances are created directly from
 	 * remotely supplied ids with no socket of their own to limit them, so
 	 * this is bounded by default. A negative value disables the limit. */
-	if (!ckpool.maxsubclients)
-		ckpool.maxsubclients = 65536;
-	else if (ckpool.maxsubclients < 0)
-		ckpool.maxsubclients = 0;
-	if (!ckpool.mindiff)
-		ckpool.mindiff = 1;
+	if (!fdcxpool.maxsubclients)
+		fdcxpool.maxsubclients = 65536;
+	else if (fdcxpool.maxsubclients < 0)
+		fdcxpool.maxsubclients = 0;
+	if (!fdcxpool.mindiff)
+		fdcxpool.mindiff = 1;
 	/* Modern default; match shipped example confs. Override with "startdiff". */
-	if (!ckpool.startdiff)
-		ckpool.startdiff = 10000;
+	if (!fdcxpool.startdiff)
+		fdcxpool.startdiff = 10000;
 	if (!fdcxpool.highdiff)
 		fdcxpool.highdiff = 1000000;
-	if (!ckpool.logdir)
-		ckpool.logdir = strdup("logs");
+	if (!fdcxpool.logdir)
+		fdcxpool.logdir = strdup("logs");
 #ifdef HAVE_SV2
 	/* Append each SV2 mining / JD bind onto serverurl[] (default ports
 	 * 3336 / 3337 — must not collide with serverurl SV1 ports).
 	 * SV2-only configs need no serverurl (SV1) entries. */
-	append_sv2_serverurls(ckpool.sv2url, ckpool.sv2urls, false, 3336);
-	append_sv2_serverurls(ckpool.sv2jdurl, ckpool.sv2jdurls, true, 3337);
+	append_sv2_serverurls(fdcxpool.sv2url, fdcxpool.sv2urls, false, 3336);
+	append_sv2_serverurls(fdcxpool.sv2jdurl, fdcxpool.sv2jdurls, true, 3337);
 	/*
 	 * SV2 has no version-mask advertisement: NewExtendedMiningJob's
 	 * version_rolling_allowed grants every BIP320 general-purpose bit
@@ -2323,32 +2323,32 @@ int main(int argc, char **argv)
 	 * miners work. Warn loudly; version_mask == 0 refuses
 	 * REQUIRES_VERSION_ROLLING clients outright at SetupConnection instead.
 	 */
-	if ((ckpool.sv2urls || ckpool.sv2jdurls) && ckpool.version_mask &&
-	    ckpool.version_mask != 0x1fffe000) {
+	if ((fdcxpool.sv2urls || fdcxpool.sv2jdurls) && fdcxpool.version_mask &&
+	    fdcxpool.version_mask != 0x1fffe000) {
 		LOGWARNING("version_mask 0x%08x is narrower than BIP320 0x1fffe000: "
 			   "SV2 clients are granted all BIP320 bits by version_rolling_allowed "
 			   "and cannot learn the narrower mask — shares rolling excluded bits "
-			   "will be rejected", ckpool.version_mask);
+			   "will be rejected", fdcxpool.version_mask);
 	}
 	/*
 	 * Default Noise key paths when not set in the conf file.
-	 * socket_dir is /tmp/<name>/ (name from -n, else "ckpool") unless -s
-	 * overrides it — so keys land at e.g. /tmp/ckpool/sv2_authority.key.
+	 * socket_dir is /tmp/<name>/ (name from -n, else "fdcxpool") unless -s
+	 * overrides it — so keys land at e.g. /tmp/fdcxpool/sv2_authority.key.
 	 */
-	if (ckpool.sv2urls || ckpool.sv2jdurls) {
-		if (!ckpool.sv2_authority_key || !ckpool.sv2_authority_key[0]) {
-			dealloc(ckpool.sv2_authority_key);
-			ASPRINTF(&ckpool.sv2_authority_key, "%ssv2_authority.key",
-				 ckpool.socket_dir);
+	if (fdcxpool.sv2urls || fdcxpool.sv2jdurls) {
+		if (!fdcxpool.sv2_authority_key || !fdcxpool.sv2_authority_key[0]) {
+			dealloc(fdcxpool.sv2_authority_key);
+			ASPRINTF(&fdcxpool.sv2_authority_key, "%ssv2_authority.key",
+				 fdcxpool.socket_dir);
 			LOGNOTICE("SV2 authority key defaulting to %s",
-				  ckpool.sv2_authority_key);
+				  fdcxpool.sv2_authority_key);
 		}
-		if (!ckpool.sv2_static_key || !ckpool.sv2_static_key[0]) {
-			dealloc(ckpool.sv2_static_key);
-			ASPRINTF(&ckpool.sv2_static_key, "%ssv2_static.key",
-				 ckpool.socket_dir);
+		if (!fdcxpool.sv2_static_key || !fdcxpool.sv2_static_key[0]) {
+			dealloc(fdcxpool.sv2_static_key);
+			ASPRINTF(&fdcxpool.sv2_static_key, "%ssv2_static.key",
+				 fdcxpool.socket_dir);
 			LOGNOTICE("SV2 static key defaulting to %s",
-				  ckpool.sv2_static_key);
+				  fdcxpool.sv2_static_key);
 		}
 	}
 #endif
@@ -2357,22 +2357,22 @@ int main(int argc, char **argv)
 	 * Either family alone is enough. Only when nothing is configured do
 	 * we default to a single SV1 bind on 0.0.0.0:3333 (3334 in proxy).
 	 */
-	if (!ckpool.serverurls) {
-		int port = ckpool.proxy ? 3334 : 3333;
+	if (!fdcxpool.serverurls) {
+		int port = fdcxpool.proxy ? 3334 : 3333;
 
-		ckpool.serverurl = ckalloc(sizeof(char *));
-		ASPRINTF(&ckpool.serverurl[0], "0.0.0.0:%d", port);
-		ckpool.serverurls = 1;
-		ckpool.server_highdiff = ckzalloc(sizeof(bool));
-		ckpool.nodeserver = ckzalloc(sizeof(bool));
-		ckpool.trusted = ckzalloc(sizeof(bool));
-		ckpool.passthroughserver = ckzalloc(sizeof(bool));
+		fdcxpool.serverurl = ckalloc(sizeof(char *));
+		ASPRINTF(&fdcxpool.serverurl[0], "0.0.0.0:%d", port);
+		fdcxpool.serverurls = 1;
+		fdcxpool.server_highdiff = ckzalloc(sizeof(bool));
+		fdcxpool.nodeserver = ckzalloc(sizeof(bool));
+		fdcxpool.trusted = ckzalloc(sizeof(bool));
+		fdcxpool.passthroughserver = ckzalloc(sizeof(bool));
 #ifdef HAVE_SV2
-		ckpool.server_sv2 = ckzalloc(sizeof(bool));
-		ckpool.server_sv2_jd = ckzalloc(sizeof(bool));
+		fdcxpool.server_sv2 = ckzalloc(sizeof(bool));
+		fdcxpool.server_sv2_jd = ckzalloc(sizeof(bool));
 #endif
 		LOGWARNING("No serverurl/sv2url configured, defaulting SV1 listen to %s",
-			   ckpool.serverurl[0]);
+			   fdcxpool.serverurl[0]);
 	}
 	/*
 	 * Fail early if two listens would bind the same host:port (or the same
@@ -2382,75 +2382,75 @@ int main(int argc, char **argv)
 #ifdef HAVE_SV2
 	check_listen_port_clashes();
 #endif
-	for (i = 0; i < ckpool.serverurls; i++) {
+	for (i = 0; i < fdcxpool.serverurls; i++) {
 		const char *kind = "SV1";
 
 #ifdef HAVE_SV2
-		if (ckpool.server_sv2 && ckpool.server_sv2[i]) {
-			if (ckpool.server_sv2_jd && ckpool.server_sv2_jd[i])
+		if (fdcxpool.server_sv2 && fdcxpool.server_sv2[i]) {
+			if (fdcxpool.server_sv2_jd && fdcxpool.server_sv2_jd[i])
 				kind = "SV2 Job Declaration";
 			else
 				kind = "SV2 mining";
 		}
 #endif
 		LOGWARNING("Configured serverurl[%d]: %s (%s)",
-			   i, ckpool.serverurl[i] ? ckpool.serverurl[i] : "(null)",
+			   i, fdcxpool.serverurl[i] ? fdcxpool.serverurl[i] : "(null)",
 			   kind);
 	}
-	if (ckpool.proxy && !ckpool.proxies)
-		quit(0, "No proxy entries found in config file %s", ckpool.config);
+	if (fdcxpool.proxy && !fdcxpool.proxies)
+		quit(0, "No proxy entries found in config file %s", fdcxpool.config);
 	validate_jd_config();
-	if (ckpool.redirector && !ckpool.redirecturls)
-		quit(0, "No redirect entries found in config file %s", ckpool.config);
-	if (!ckpool.zmqblock)
-		ckpool.zmqblock = "tcp://127.0.0.1:28332";
+	if (fdcxpool.redirector && !fdcxpool.redirecturls)
+		quit(0, "No redirect entries found in config file %s", fdcxpool.config);
+	if (!fdcxpool.zmqblock)
+		fdcxpool.zmqblock = "tcp://127.0.0.1:28332";
 
 	/*
 	 * Everything reachable without touching the filesystem, the network or
 	 * an already running instance has now been parsed, defaulted and
 	 * validated, so this is as far as a config test can go.
 	 */
-	if (ckpool.testconfig) {
+	if (fdcxpool.testconfig) {
 		report_config();
 		LOGWARNING("Configuration check of %s passed",
-			   ckpool.config ? ckpool.config : "defaults");
+			   fdcxpool.config ? fdcxpool.config : "defaults");
 		exit(0);
 	}
 
 	/* Create the log directory */
-	trail_slash(&ckpool.logdir);
-	ret = mkdir(ckpool.logdir, 0750);
+	trail_slash(&fdcxpool.logdir);
+	ret = mkdir(fdcxpool.logdir, 0750);
 	if (ret && errno != EEXIST)
-		quit(1, "Failed to make log directory %s", ckpool.logdir);
+		quit(1, "Failed to make log directory %s", fdcxpool.logdir);
 
 	/* Create the user logdir */
-	sprintf(buf, "%s/users", ckpool.logdir);
+	sprintf(buf, "%s/users", fdcxpool.logdir);
 	ret = mkdir(buf, 0750);
 	if (ret && errno != EEXIST)
 		quit(1, "Failed to make user log directory %s", buf);
 
 	/* Create the pool logdir */
-	sprintf(buf, "%s/pool", ckpool.logdir);
+	sprintf(buf, "%s/pool", fdcxpool.logdir);
 	ret = mkdir(buf, 0750);
 	if (ret && errno != EEXIST)
 		quit(1, "Failed to make pool log directory %s", buf);
 
 	/* Create the logfile */
-	ASPRINTF(&ckpool.logfilename, "%s%s.log", ckpool.logdir, ckpool.name);
+	ASPRINTF(&fdcxpool.logfilename, "%s%s.log", fdcxpool.logdir, fdcxpool.name);
 	if (!open_logfile())
 		quit(1, "Failed to make open log file %s", buf);
 	launch_logger();
 
-	ckpool.main.processname = strdup("main");
-	ckpool.main.sockname = strdup("listener");
-	name_process_sockname(&ckpool.main.us, &ckpool.main);
-	ckpool.oldconnfd = ckzalloc(sizeof(int *) * ckpool.serverurls);
-	manage_old_instance(&ckpool.main);
+	fdcxpool.main.processname = strdup("main");
+	fdcxpool.main.sockname = strdup("listener");
+	name_process_sockname(&fdcxpool.main.us, &fdcxpool.main);
+	fdcxpool.oldconnfd = ckzalloc(sizeof(int *) * fdcxpool.serverurls);
+	manage_old_instance(&fdcxpool.main);
 	if (fdcxpool.handover) {
-		const char *path = ckpool.main.us.path;
+		const char *path = fdcxpool.main.us.path;
 
 		if (send_recv_path(path, "ping")) {
-			for (i = 0; i < ckpool.serverurls; i++) {
+			for (i = 0; i < fdcxpool.serverurls; i++) {
 				char oldurl[INET6_ADDRSTRLEN], oldport[8];
 				char getfd[24];
 				int sockd;
@@ -2461,9 +2461,9 @@ int main(int argc, char **argv)
 					break;
 				if (!send_unix_msg(sockd, getfd))
 					break;
-				ckpool.oldconnfd[i] = get_fd(sockd);
+				fdcxpool.oldconnfd[i] = get_fd(sockd);
 				Close(sockd);
-				sockd = ckpool.oldconnfd[i];
+				sockd = fdcxpool.oldconnfd[i];
 				if (!sockd)
 					break;
 				if (url_from_socket(sockd, oldurl, oldport)) {
@@ -2471,7 +2471,7 @@ int main(int argc, char **argv)
 						   i, oldurl, oldport);
 				} else {
 					LOGWARNING("Inherited old server socket %d with new file descriptor %d!",
-						   i, ckpool.oldconnfd[i]);
+						   i, fdcxpool.oldconnfd[i]);
 				}
 			}
 			send_recv_path(path, "reject");
@@ -2480,7 +2480,7 @@ int main(int argc, char **argv)
 		}
 	}
 
-	if (ckpool.daemon) {
+	if (fdcxpool.daemon) {
 		int fd;
 
 		if (fork())
@@ -2494,22 +2494,22 @@ int main(int argc, char **argv)
 		}
 	}
 
-	write_namepid(&ckpool.main);
-	open_process_sock(&ckpool.main, &ckpool.main.us);
+	write_namepid(&fdcxpool.main);
+	open_process_sock(&fdcxpool.main, &fdcxpool.main.us);
 
 	ret = sysconf(_SC_OPEN_MAX);
-	if (ckpool.maxclients > ret * 9 / 10) {
+	if (fdcxpool.maxclients > ret * 9 / 10) {
 		LOGWARNING("Cannot set maxclients to %d due to max open file limit of %d, reducing to %d",
-			   ckpool.maxclients, ret, ret * 9 / 10);
-		ckpool.maxclients = ret * 9 / 10;
-	} else if (!ckpool.maxclients) {
+			   fdcxpool.maxclients, ret, ret * 9 / 10);
+		fdcxpool.maxclients = ret * 9 / 10;
+	} else if (!fdcxpool.maxclients) {
 		LOGNOTICE("Setting maxclients to %d due to max open file limit of %d",
 			  ret * 9 / 10, ret);
-		ckpool.maxclients = ret * 9 / 10;
+		fdcxpool.maxclients = ret * 9 / 10;
 	}
 
-	// ckpool.ckpapi = create_ckmsgq("api", &ckpool_api);
-	create_pthread(&ckpool.pth_listener, listener, &ckpool.main);
+	// fdcxpool.ckpapi = create_ckmsgq("api", &fdcxpool_api);
+	create_pthread(&fdcxpool.pth_listener, listener, &fdcxpool.main);
 
 	handler.sa_handler = &sighandler;
 	handler.sa_flags = 0;
@@ -2518,22 +2518,22 @@ int main(int argc, char **argv)
 	sigaction(SIGINT, &handler, NULL);
 
 	/* Launch separate processes from here */
-	prepare_child(&ckpool.generator, generator, "generator");
-	prepare_child(&ckpool.stratifier, stratifier, "stratifier");
-	prepare_child(&ckpool.connector, connector, "connector");
+	prepare_child(&fdcxpool.generator, generator, "generator");
+	prepare_child(&fdcxpool.stratifier, stratifier, "stratifier");
+	prepare_child(&fdcxpool.connector, connector, "connector");
 
 	/* Shutdown from here if the listener is sent a shutdown message */
-	if (ckpool.pth_listener)
-		join_pthread(ckpool.pth_listener);
+	if (fdcxpool.pth_listener)
+		join_pthread(fdcxpool.pth_listener);
 
-	if (ckpool_shutdown)
-		LOGWARNING("Process %s received signal %d, shutting down", ckpool.name, (int)ckpool_shutdown);
+	if (fdcxpool_shutdown)
+		LOGWARNING("Process %s received signal %d, shutting down", fdcxpool.name, (int)fdcxpool_shutdown);
 
 	/* Signal subsystems that we are shutting down and give the mining IPC
 	 * notifier a chance to disconnect from bitcoind cleanly before the
 	 * process exits and the socket is closed from under any in-flight
 	 * request. */
-	ckpool.shutdown = true;
+	fdcxpool.shutdown = true;
 	stratifier_shutdown_ipc();
 #ifdef HAVE_SV2
 	sv2_jdc_stop();

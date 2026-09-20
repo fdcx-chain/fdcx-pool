@@ -24,7 +24,7 @@ static void *ck_yyjson_malloc(void *ctx, size_t size)
 static void *ck_yyjson_realloc(void *ctx, void *ptr, size_t old_size, size_t size)
 {
 	(void)ctx;
-	(void)old_size;   /* ckpool's ckrealloc doesn't need the old size */
+	(void)old_size;   /* fdcxpool's ckrealloc doesn't need the old size */
 	return ckrealloc(ptr, size);
 }
 

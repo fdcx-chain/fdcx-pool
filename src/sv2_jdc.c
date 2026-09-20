@@ -51,10 +51,10 @@ bool sv2_jdc_configured(void)
 {
 	int i;
 
-	if (!ckpool.proxy || !ckpool.proxyjds)
+	if (!fdcxpool.proxy || !fdcxpool.proxyjds)
 		return false;
-	for (i = 0; i < ckpool.proxies; i++) {
-		if (ckpool.proxyjds[i])
+	for (i = 0; i < fdcxpool.proxies; i++) {
+		if (fdcxpool.proxyjds[i])
 			return true;
 	}
 	return false;
@@ -62,7 +62,7 @@ bool sv2_jdc_configured(void)
 
 #ifdef HAVE_CAPNP
 
-/* Template service connection, owned here rather than in ckpool.btc_template_svc:
+/* Template service connection, owned here rather than in fdcxpool.btc_template_svc:
  * that field belongs to the pool-mode stratifier path and proxy mode never
  * starts it. */
 static mining_ipc_service *jdc_svc;
@@ -996,7 +996,7 @@ static bool sess_handshake(void)
 
 /*
  * SetupConnection for the Job Declaration protocol. DECLARE_TX_DATA is
- * mandatory: ckpool's JDS refuses a session without it, and Full-Template is
+ * mandatory: fdcxpool's JDS refuses a session without it, and Full-Template is
  * the only mode we implement.
  */
 static bool sess_setup(void)
@@ -1835,7 +1835,7 @@ static void sess_handle_frame(const uint8_t *frame, size_t flen)
 			memset(&sess.pending.m, 0, sizeof(sess.pending.m));
 			/*
 			 * Success may hand back a new token; it is the one a
-			 * SetCustomMiningJob must reference. ckpool returns the
+			 * SetCustomMiningJob must reference. fdcxpool returns the
 			 * token that was declared on, so in practice it is the
 			 * same one.
 			 */
@@ -1907,7 +1907,7 @@ static void sess_handle_frame(const uint8_t *frame, size_t flen)
 		sess.declare_err++;
 		/*
 		 * A JDS that remaps a raw validation reason onto a code we can act
-		 * on puts the original in error_details (ckpool's does). It is the
+		 * on puts the original in error_details (fdcxpool's does). It is the
 		 * only thing that says which tip race or which malformed field, so
 		 * report it alongside the code rather than dropping it. Not NUL
 		 * terminated - it is a B0_64K of bytes - and untrusted, so bound it
@@ -2006,7 +2006,7 @@ static void *jdc_session(void __maybe_unused *arg)
 	pthread_detach(pthread_self());
 	rename_proc("jdcsess");
 
-	while (!ckpool.shutdown) {
+	while (!fdcxpool.shutdown) {
 		bool alive;
 
 		if (!sess_connect()) {
@@ -2016,7 +2016,7 @@ static void *jdc_session(void __maybe_unused *arg)
 			continue;
 		}
 		backoff = 5;
-		while (!ckpool.shutdown) {
+		while (!fdcxpool.shutdown) {
 			bool want_token = false;
 			time_t now;
 
@@ -2072,7 +2072,7 @@ static void *jdc_session(void __maybe_unused *arg)
 			else
 				jdc_declare_retry();
 		}
-		alive = !ckpool.shutdown;
+		alive = !fdcxpool.shutdown;
 		sess_disconnect();
 		if (alive)
 			LOGWARNING("JDC job declaration session to %s:%s dropped, "
@@ -2135,18 +2135,18 @@ static void *jdc_tipwaiter(void __maybe_unused *arg)
 	pthread_detach(pthread_self());
 	rename_proc("jdctip");
 
-	while (!(ctx = mining_ipc_connect(ckpool.ipcmining))) {
-		if (ckpool.shutdown)
+	while (!(ctx = mining_ipc_connect(fdcxpool.ipcmining))) {
+		if (fdcxpool.shutdown)
 			return NULL;
 		LOGWARNING("JDC failed to connect to mining IPC %s, retrying in 5s",
-			   ckpool.ipcmining);
+			   fdcxpool.ipcmining);
 		sleep(5);
 	}
 	jdc_tip_ctx = ctx;
-	LOGWARNING("JDC connected to fdcxd mining IPC %s", ckpool.ipcmining);
+	LOGWARNING("JDC connected to fdcxd mining IPC %s", fdcxpool.ipcmining);
 
 	while (mining_ipc_get_tip(ctx, &tip)) {
-		if (ckpool.shutdown)
+		if (fdcxpool.shutdown)
 			goto out;
 		mining_ipc_try_obtain_mining(ctx);
 		cksleep_ms(1000);
@@ -2155,7 +2155,7 @@ static void *jdc_tipwaiter(void __maybe_unused *arg)
 	LOGNOTICE("JDC initial local tip %s height %d", tiphex, tip.height);
 	queue_build(true);
 
-	while (!ckpool.shutdown) {
+	while (!fdcxpool.shutdown) {
 		mining_tip new_tip = {};
 		int rc = mining_ipc_wait_tip_changed(ctx, tip.hash, 5.0, &new_tip);
 
@@ -2215,7 +2215,7 @@ static void *jdc_tipwaiter(void __maybe_unused *arg)
 		if (mining_ipc_try_obtain_mining(ctx)) {
 			if (healthy) {
 				LOGWARNING("JDC lost connection to mining IPC %s, reconnecting",
-					   ckpool.ipcmining);
+					   fdcxpool.ipcmining);
 				healthy = false;
 			}
 			cksleep_ms(1000);
@@ -2227,7 +2227,7 @@ static void *jdc_tipwaiter(void __maybe_unused *arg)
 				queue_build(true);
 			tip_to_display(tip.hash, tiphex);
 			LOGWARNING("JDC reconnected to mining IPC %s tip %s height %d",
-				   ckpool.ipcmining, tiphex, tip.height);
+				   fdcxpool.ipcmining, tiphex, tip.height);
 		}
 	}
 out:
@@ -2250,7 +2250,7 @@ void sv2_jdc_start(void)
 
 	if (!sv2_jdc_configured())
 		return;
-	if (!ckpool.ipcmining) {
+	if (!fdcxpool.ipcmining) {
 		LOGWARNING("JDC configured but no ipcmining socket; no local templates");
 		return;
 	}
@@ -2262,32 +2262,32 @@ void sv2_jdc_start(void)
 	 */
 	sess.fd = -1;
 	sess.proxy_id = -1;
-	for (i = 0; i < ckpool.proxies; i++) {
-		if (ckpool.proxyjds[i]) {
+	for (i = 0; i < fdcxpool.proxies; i++) {
+		if (fdcxpool.proxyjds[i]) {
 			sess.proxy_id = i;
 			break;
 		}
 	}
 	if (sess.proxy_id < 0)
 		return;
-	if (access(ckpool.ipcmining, F_OK)) {
+	if (access(fdcxpool.ipcmining, F_OK)) {
 		LOGWARNING("JDC mining IPC socket %s is not present yet; the tip waiter "
-			   "will keep retrying", ckpool.ipcmining);
+			   "will keep retrying", fdcxpool.ipcmining);
 	}
 	ensure_lock();
-	jdc_svc = mining_ipc_service_connect(ckpool.ipcmining);
+	jdc_svc = mining_ipc_service_connect(fdcxpool.ipcmining);
 	if (!jdc_svc) {
 		LOGWARNING("JDC failed to start the mining IPC template service on %s",
-			   ckpool.ipcmining);
+			   fdcxpool.ipcmining);
 		return;
 	}
-	LOGNOTICE("JDC started mining IPC template service on %s", ckpool.ipcmining);
+	LOGNOTICE("JDC started mining IPC template service on %s", fdcxpool.ipcmining);
 	jdc_buildq = create_ckmsgq("jdctmpl", &jdc_template_process);
 	create_pthread(&pth, jdc_tipwaiter, NULL);
-	if (jds_parse_url(ckpool.proxyjds[sess.proxy_id], &sess.host, &sess.port,
+	if (jds_parse_url(fdcxpool.proxyjds[sess.proxy_id], &sess.host, &sess.port,
 			  sess.authority)) {
 		snprintf(sess.user, sizeof(sess.user), "%s",
-			 ckpool.proxyauth[sess.proxy_id] ? ckpool.proxyauth[sess.proxy_id] : "");
+			 fdcxpool.proxyauth[sess.proxy_id] ? fdcxpool.proxyauth[sess.proxy_id] : "");
 		mutex_init(&sess.send_lock);
 		LOGNOTICE("JDC declaring to %s:%s as %s (proxy %d)", sess.host, sess.port,
 			  sess.user, sess.proxy_id);
@@ -2299,7 +2299,7 @@ void sv2_jdc_start(void)
 }
 
 /*
- * Called from the main thread once ckpool.shutdown is set, before the process
+ * Called from the main thread once fdcxpool.shutdown is set, before the process
  * exits. Drops the template service, then waits — bounded well above the tip
  * thread's own 5s wait window — for that thread to disconnect on its own
  * capnp-affine thread. Safe to call unconditionally.

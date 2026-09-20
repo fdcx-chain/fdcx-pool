@@ -80,7 +80,7 @@ struct genwork {
 
 	char *logdir;
 
-	ckpool_t *ckp;
+	fdcxpool_t *ckp;
 	bool proxy; /* This workbase is proxied work */
 
 	bool ipc; /* This workbase came from the mining IPC interface */

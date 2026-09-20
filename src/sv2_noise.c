@@ -197,7 +197,7 @@ static bool cs_encrypt(struct cipher_state *c, const uint8_t *ad, size_t adlen,
 	uint8_t nonce[12];
 
 	/* Noise EncryptWithAd passes plaintext through when k is empty, but
-	 * every ckpool call site operates on a keyed state (act2 after ee;
+	 * every fdcxpool call site operates on a keyed state (act2 after ee;
 	 * transport after split). Fail closed rather than copy unbounded
 	 * data through fixed-size buffers on a state machine bug. */
 	if (!c->has_key)
@@ -415,7 +415,7 @@ static bool write_seckey_file(const char *path, const uint8_t sk[32], const char
 		return false;
 	}
 	__bin2hex(hex, sk, 32);
-	fprintf(f, "# ckpool SV2 Noise %s seckey — keep secret, mode 0600\n",
+	fprintf(f, "# fdcxpool SV2 Noise %s seckey — keep secret, mode 0600\n",
 		label ? label : "key");
 	fprintf(f, "%s\n", hex);
 	if (fclose(f)) {

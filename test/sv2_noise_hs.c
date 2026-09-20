@@ -24,7 +24,7 @@
 #include <secp256k1_extrakeys.h>
 #include <secp256k1_schnorrsig.h>
 
-#include "libckpool.h"
+#include "libfdcxpool.h"
 #include "sv2_noise.h"
 #include "sv2_codec.h"
 #include "sv2_types.h"

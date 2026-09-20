@@ -13,7 +13,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-#include "libckpool.h"
+#include "libfdcxpool.h"
 #include "sv2_conn.h"
 
 static int fails;

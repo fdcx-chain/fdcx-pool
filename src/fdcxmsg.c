@@ -357,7 +357,7 @@ int main(int argc, char **argv)
 		if (proxy)
 			name = strdup("ckproxy");
 		else
-			name = strdup("ckpool");
+			name = strdup("fdcxpool");
 	}
 	realloc_strcat(&socket_dir, name);
 	dealloc(name);

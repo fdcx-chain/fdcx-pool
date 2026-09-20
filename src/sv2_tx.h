@@ -69,7 +69,7 @@ void sv2_merkle_root_from_path(const uint8_t coinbase_txid[32],
  * Network difficulty of an nbits value held as a host-order U32 — the form SV2
  * carries it in, and the form that goes little-endian into a wire header.
  *
- * libckpool's diff_from_nbits() reads its argument's *first* byte as the
+ * libfdcxpool's diff_from_nbits() reads its argument's *first* byte as the
  * exponent, so it wants the big-endian bytes (as the "%08x" string reads), not
  * the little-endian bytes of a wire header. Handing it the wire bytes yields an
  * exponent of the target's low byte and a difficulty near zero, which reads as

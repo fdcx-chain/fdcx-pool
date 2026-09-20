@@ -1469,9 +1469,9 @@ static uint8_t *finalize_declare_check(struct sv2_jd_pending *pend, size_t *repl
 			LOGDEBUG("SV2 JD declare enonce_len derived=%u from coinbase",
 				 derived);
 		}
-		if (ckpool.nonce1length > 0 && ckpool.nonce2length > 0 &&
-		    ckpool.nonce1length + ckpool.nonce2length <= 255)
-			conf_sum = (uint8_t)(ckpool.nonce1length + ckpool.nonce2length);
+		if (fdcxpool.nonce1length > 0 && fdcxpool.nonce2length > 0 &&
+		    fdcxpool.nonce1length + fdcxpool.nonce2length <= 255)
+			conf_sum = (uint8_t)(fdcxpool.nonce1length + fdcxpool.nonce2length);
 		if (conf_sum && enonce_ntry < SV2_JD_ENONCE_MAX_TRIES) {
 			unsigned u;
 			bool seen = false;
@@ -1496,11 +1496,11 @@ static uint8_t *finalize_declare_check(struct sv2_jd_pending *pend, size_t *repl
 			continue;
 		enonce_used = enonce_try[ti];
 #ifdef HAVE_CAPNP
-		if (ckpool.btc_validation_svc &&
-		    mining_ipc_service_ready(ckpool.btc_validation_svc)) {
+		if (fdcxpool.btc_validation_svc &&
+		    mining_ipc_service_ready(fdcxpool.btc_validation_svc)) {
 			mining_block_check_options opts = mining_check_opts_template();
 
-			if (mining_ipc_check_block(ckpool.btc_validation_svc,
+			if (mining_ipc_check_block(fdcxpool.btc_validation_svc,
 						   block, blen, &opts, &valid,
 						   reason, sizeof(reason),
 						   debug, sizeof(debug)) == 0) {
@@ -1868,11 +1868,11 @@ static void account_spendable_out(const uint8_t *payout, uint8_t payout_len,
 static uint64_t pool_min_payout(void)
 {
 	/* Regtest halves every 150 blocks, everything else every 210000. */
-	const int interval = ckpool.regtest ? 150 : 210000;
+	const int interval = fdcxpool.regtest ? 150 : 210000;
 	int height = stratifier_sv2_tip_height();
 	int halvings;
 
-	if (ckpool.btcsolo || height < 1)
+	if (fdcxpool.btcsolo || height < 1)
 		return 0;
 	halvings = (height + 1) / interval;
 	if (halvings >= 64)
@@ -1903,7 +1903,7 @@ static bool payout_rule_ok(uint64_t payout_value, uint64_t other_value)
 
 	if (payout_value == 0)
 		return false;
-	if (ckpool.btcsolo)
+	if (fdcxpool.btcsolo)
 		return true;
 	if (other_value)
 		return false;
@@ -2057,7 +2057,7 @@ static uint16_t build_allocate_outputs(uint8_t *out, size_t outsz,
 	if (outsz < 2)
 		return 0;
 
-	if (ckpool.btcsolo) {
+	if (fdcxpool.btcsolo) {
 		bool scr = false, seg = false;
 		size_t n;
 
@@ -2099,10 +2099,10 @@ static uint16_t build_allocate_outputs(uint8_t *out, size_t outsz,
 		addr = account;
 		script_flag = scr;
 		segwit = seg;
-	} else if (ckpool.btcaddress) {
-		addr = ckpool.btcaddress;
-		script_flag = ckpool.script;
-		segwit = ckpool.segwit;
+	} else if (fdcxpool.btcaddress) {
+		addr = fdcxpool.btcaddress;
+		script_flag = fdcxpool.script;
+		segwit = fdcxpool.segwit;
 	}
 	if (!addr)
 		return 0; /* empty outputs — JDC may still declare */
@@ -2418,7 +2418,7 @@ static uint8_t *handle_declare(struct sv2_jd_client *c, const uint8_t *payload,
 					  "coinbase scriptSig", en_len, c->client_id, req_id);
 			} else if (derived) {
 				LOGNOTICE("SV2 JD DeclareMiningJob %s client %"PRId64" req=%u",
-					  ckpool.btcsolo ? "missing/unfunded miner payout"
+					  fdcxpool.btcsolo ? "missing/unfunded miner payout"
 							 : "spendable payout not 100% to pool script",
 					  c->client_id, req_id);
 			}
@@ -2428,7 +2428,7 @@ static uint8_t *handle_declare(struct sv2_jd_client *c, const uint8_t *payload,
 			return error_declare(req_id, "invalid-coinbase-tx", replylen);
 		}
 	} else {
-		bool no_payout = !ckpool.btcsolo;
+		bool no_payout = !fdcxpool.btcsolo;
 
 		mutex_unlock(&jd_lock);
 		/*
@@ -3019,7 +3019,7 @@ static uint8_t *handle_push_solution(struct sv2_jd_client *c, const uint8_t *pay
 
 bool sv2_jd_enabled(void)
 {
-	return ckpool.sv2jdurls > 0;
+	return fdcxpool.sv2jdurls > 0;
 }
 
 int sv2_jd_client_count(void)
@@ -3132,7 +3132,7 @@ bool sv2_jd_token_outputs_fund_payout(const uint8_t *token, uint8_t token_len,
 		 * to stop these outputs paying somebody else — fail closed.
 		 */
 		mutex_unlock(&jd_lock);
-		if (unlikely(!ckpool.btcsolo)) {
+		if (unlikely(!fdcxpool.btcsolo)) {
 			LOGWARNING("SV2 JD SetCustomMiningJob no pool payout script on "
 				   "token, refusing custom job");
 			return false;

@@ -7,7 +7,7 @@
  * any later version.  See COPYING for more details.
  */
 
-/* This file should contain all exported functions of libckpool */
+/* This file should contain all exported functions of libfdcxpool */
 
 #ifndef LIBFDCXPOOL_H
 #define LIBFDCXPOOL_H

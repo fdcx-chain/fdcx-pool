@@ -294,21 +294,21 @@ static bool server_alive(server_instance_t *si, bool pinging)
 		goto out;
 	}
 	clear_gbtbase(&gbt);
-	if (unlikely(ckpool.btcsolo && !ckpool.btcaddress)) {
+	if (unlikely(fdcxpool.btcsolo && !fdcxpool.btcaddress)) {
 		/* If no btcaddress is specified in solobtc mode, choose one of
 		 * the donation addresses from mainnet, testnet, or regtest for
 		 * coinbase validation later on, although it will not be used
 		 * for mining. */
-		if (validate_address(cs, ckpool.donaddress, &ckpool.script, &ckpool.segwit))
-			ckpool.btcaddress = ckpool.donaddress;
-		else if (validate_address(cs, ckpool.tndonaddress, &ckpool.script, &ckpool.segwit))
-			ckpool.btcaddress = ckpool.tndonaddress;
-		else if (validate_address(cs, ckpool.rtdonaddress, &ckpool.script, &ckpool.segwit))
-			ckpool.btcaddress = ckpool.rtdonaddress;
+		if (validate_address(cs, fdcxpool.donaddress, &fdcxpool.script, &fdcxpool.segwit))
+			fdcxpool.btcaddress = fdcxpool.donaddress;
+		else if (validate_address(cs, fdcxpool.tndonaddress, &fdcxpool.script, &fdcxpool.segwit))
+			fdcxpool.btcaddress = fdcxpool.tndonaddress;
+		else if (validate_address(cs, fdcxpool.rtdonaddress, &fdcxpool.script, &fdcxpool.segwit))
+			fdcxpool.btcaddress = fdcxpool.rtdonaddress;
 	}
 
-	if (!ckpool.node && !validate_address(cs, ckpool.btcaddress, &ckpool.script, &ckpool.segwit)) {
-		LOGWARNING("Invalid btcaddress: %s !", ckpool.btcaddress);
+	if (!fdcxpool.node && !validate_address(cs, fdcxpool.btcaddress, &fdcxpool.script, &fdcxpool.segwit)) {
+		LOGWARNING("Invalid btcaddress: %s !", fdcxpool.btcaddress);
 		goto out;
 	}
 	si->alive = cs->alive = ret = true;
@@ -330,8 +330,8 @@ static server_instance_t *live_server(gdata_t *gdata)
 retry:
 	/* First find a server that is already flagged alive if possible
 	 * without blocking on server_alive() */
-	for (i = 0; i < ckpool.btcds; i++) {
-		server_instance_t *si = ckpool.servers[i];
+	for (i = 0; i < fdcxpool.btcds; i++) {
+		server_instance_t *si = fdcxpool.servers[i];
 		cs = &si->cs;
 
 		if (si->alive) {
@@ -341,8 +341,8 @@ retry:
 	}
 
 	/* No servers flagged alive, try to connect to them blocking */
-	for (i = 0; i < ckpool.btcds; i++) {
-		server_instance_t *si = ckpool.servers[i];
+	for (i = 0; i < fdcxpool.btcds; i++) {
+		server_instance_t *si = fdcxpool.servers[i];
 
 		if (server_alive(si, false)) {
 			alive = si;
@@ -356,7 +356,7 @@ living:
 	gdata->current_si = alive;
 	cs = &alive->cs;
 	LOGINFO("Connected to live server %s:%s", cs->url, cs->port);
-	send_proc(ckpool.connector, alive ? "accept" : "reject");
+	send_proc(fdcxpool.connector, alive ? "accept" : "reject");
 	return alive;
 }
 
@@ -388,7 +388,7 @@ static void clear_unix_msg(unix_msg_t **umsg)
 
 bool generator_submitblock(const char *buf)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	server_instance_t *si;
 	bool warn = false;
 	connsock_t *cs;
@@ -406,7 +406,7 @@ bool generator_submitblock(const char *buf)
 
 void generator_preciousblock(const char *hash)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	server_instance_t *si;
 	connsock_t *cs;
 
@@ -420,7 +420,7 @@ void generator_preciousblock(const char *hash)
 
 bool generator_get_blockhash(int height, char *hash)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	server_instance_t *si;
 	connsock_t *cs;
 
@@ -444,12 +444,12 @@ static void gen_loop(proc_instance_t *pi)
 reconnect:
 	clear_unix_msg(&umsg);
 	old_si = si;
-	si = live_server(ckpool.gdata);
+	si = live_server(fdcxpool.gdata);
 	if (!si)
 		goto out;
-	if (unlikely(!ckpool.generator_ready)) {
-		ckpool.generator_ready = true;
-		LOGWARNING("%s generator ready", ckpool.name);
+	if (unlikely(!fdcxpool.generator_ready)) {
+		fdcxpool.generator_ready = true;
+		LOGWARNING("%s generator ready", fdcxpool.name);
 	}
 
 	cs = &si->cs;
@@ -531,11 +531,11 @@ retry:
 		ret = submit_block(cs, buf + 12 + 64 + 1);
 		memset(buf + 12 + 64, 0, 1);
 		sprintf(blockmsg, "%sblock:%s", ret ? "" : "no", buf + 12);
-		send_proc(ckpool.stratifier, blockmsg);
+		send_proc(fdcxpool.stratifier, blockmsg);
 	} else if (cmdmatch(buf, "reconnect")) {
 		goto reconnect;
 	} else if (cmdmatch(buf, "loglevel")) {
-		sscanf(buf, "loglevel=%d", &ckpool.loglevel);
+		sscanf(buf, "loglevel=%d", &fdcxpool.loglevel);
 	} else if (cmdmatch(buf, "ping")) {
 		LOGDEBUG("Generator received ping request");
 		send_unix_msg(umsg->sockd, "pong");
@@ -559,7 +559,7 @@ static bool connect_proxy(connsock_t *cs, proxy_instance_t *proxy)
 		return false;
 	}
 	keep_sockalive(cs->fd);
-	if (!ckpool.passthrough) {
+	if (!fdcxpool.passthrough) {
 		struct epoll_event event;
 
 		event.events = EPOLLIN | EPOLLRDHUP;
@@ -572,9 +572,9 @@ static bool connect_proxy(connsock_t *cs, proxy_instance_t *proxy)
 		}
 	} else {
 		/* We want large send/recv buffers on passthroughs */
-		if (!ckpool.rmem_warn)
+		if (!fdcxpool.rmem_warn)
 			cs->rcvbufsiz = set_recvbufsize(cs->fd, 1048576);
-		if (!ckpool.wmem_warn)
+		if (!fdcxpool.wmem_warn)
 			cs->sendbufsiz = set_sendbufsize(cs->fd, 1048576);
 	}
 	return true;
@@ -918,12 +918,12 @@ static void send_notify(proxy_instance_t *proxi, notify_instance_t *ni);
 
 static void reconnect_generator(void)
 {
-	send_proc(ckpool.generator, "reconnect");
+	send_proc(fdcxpool.generator, "reconnect");
 }
 
 struct genwork *generator_getbase(void)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	gbtbase_t *gbt = NULL;
 	server_instance_t *si;
 	connsock_t *cs;
@@ -948,7 +948,7 @@ out:
 
 int generator_getbest(char *hash)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	int ret = GETBEST_FAILED;
 	server_instance_t *si;
 	connsock_t *cs;
@@ -976,14 +976,14 @@ out:
  * address bitcoind rejected apart from one we could not put to it at all. */
 bool generator_alive(void)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 
 	return gdata && gdata->current_si;
 }
 
 bool generator_checkaddr(const char *addr, bool *script, bool *segwit)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	server_instance_t *si;
 	int ret = false;
 	connsock_t *cs;
@@ -1002,7 +1002,7 @@ out:
 char *generator_checktxn(const char *txn)
 {
 	yyjson_doc *doc;
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	server_instance_t *si;
 	char *ret = NULL;
 	connsock_t *cs;
@@ -1026,7 +1026,7 @@ out:
 
 char *generator_get_txn(const char *hash)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	server_instance_t *si;
 	char *ret = NULL;
 	connsock_t *cs;
@@ -1046,7 +1046,7 @@ static bool parse_notify(proxy_instance_t *proxi, yyjson_val *val)
 {
 	const char *prev_hash, *bbversion, *nbit, *ntime, *string;
 	yyjson_mut_doc *job_id = NULL;
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	char *coinbase1 = NULL, *coinbase2 = NULL;
 	const char *jobidbuf;
 	bool clean, ret = false;
@@ -1283,7 +1283,7 @@ have_key:
 	/* SV2 upstream is Mining-Protocol proxy mode only. Refuse it in modes
 	 * whose own upstream setup it would otherwise bypass in proxy_alive,
 	 * rather than silently taking over their connection handling. */
-	if (ckpool.node || ckpool.passthrough || ckpool.redirector || ckpool.userproxy) {
+	if (fdcxpool.node || fdcxpool.passthrough || fdcxpool.redirector || fdcxpool.userproxy) {
 		LOGWARNING("SV2 upstream %s is unsupported in node/passthrough/redirector/userproxy mode",
 			   url);
 		return false;
@@ -1384,20 +1384,20 @@ static void send_stratifier_deadproxy(const int id, const int subid)
 {
 	char buf[256];
 
-	if (ckpool.passthrough)
+	if (fdcxpool.passthrough)
 		return;
 	sprintf(buf, "deadproxy=%d:%d", id, subid);
-	send_proc(ckpool.stratifier, buf);
+	send_proc(fdcxpool.stratifier, buf);
 }
 
 static void send_stratifier_delproxy(const int id, const int subid)
 {
 	char buf[256];
 
-	if (ckpool.passthrough)
+	if (fdcxpool.passthrough)
 		return;
 	sprintf(buf, "delproxy=%d:%d", id, subid);
-	send_proc(ckpool.stratifier, buf);
+	send_proc(fdcxpool.stratifier, buf);
 }
 
 /* Close the subproxy socket if it's open and remove it from the epoll list */
@@ -1495,14 +1495,14 @@ static bool reconnect_host_allowed(const char *pool_url, const char *new_host)
 static bool parse_reconnect(proxy_instance_t *proxy, yyjson_val *val)
 {
 	bool sameurl = false, ret = false;
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	proxy_instance_t *parent;
 	const char *new_url;
 	int new_port;
 	char *url;
 
 	/* Operators can refuse all upstream redirects outright. */
-	if (!ckpool.reconnect) {
+	if (!fdcxpool.reconnect) {
 		LOGWARNING("Denied stratum reconnect request from %s with reconnect disabled",
 			   proxy->url);
 		goto out;
@@ -1583,7 +1583,7 @@ static void send_diff(proxy_instance_t *proxi)
 	yyjson_mut_doc_free(doc);
 	ASPRINTF(&buf, "diff=%s", msg);
 	free(msg);
-	send_proc(ckpool.stratifier, buf);
+	send_proc(fdcxpool.stratifier, buf);
 	free(buf);
 }
 
@@ -1698,7 +1698,7 @@ static void send_notify(proxy_instance_t *proxi, notify_instance_t *ni)
 	yyjson_mut_doc_free(doc);
 	ASPRINTF(&buf, "notify=%s", msg);
 	free(msg);
-	send_proc(ckpool.stratifier, buf);
+	send_proc(fdcxpool.stratifier, buf);
 	free(buf);
 
 	/* Send diff now as stratifier will not accept diff till it has a
@@ -1919,7 +1919,7 @@ static void send_subscribe(proxy_instance_t *proxi)
 	yyjson_mut_doc_free(doc);
 	ASPRINTF(&buf, "subscribe=%s", msg);
 	free(msg);
-	send_proc(ckpool.stratifier, buf);
+	send_proc(fdcxpool.stratifier, buf);
 	free(buf);
 }
 
@@ -1963,7 +1963,7 @@ static void stratifier_reconnect_client(const int64_t id)
 	char buf[256];
 
 	sprintf(buf, "reconnclient=%"PRId64, id);
-	send_proc(ckpool.stratifier, buf);
+	send_proc(fdcxpool.stratifier, buf);
 }
 
 /* Add a share to the gdata share hashlist. Returns the share id */
@@ -2264,7 +2264,7 @@ static void add_yyjson_msgq(cs_msg_t **csmsgq, proxy_instance_t *proxy, yyjson_m
 /* For processing and sending shares. proxy refers to parent proxy here */
 static void *proxy_send(void __maybe_unused *arg)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	stratum_msg_t *msg = NULL;
 	cs_msg_t *csmsgq = NULL;
 
@@ -2403,10 +2403,10 @@ static void passthrough_add_send(proxy_instance_t *proxy, char *msg)
 
 void generator_add_send(yyjson_mut_doc *doc)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	char *buf;
 
-	if (!ckpool.passthrough) {
+	if (!fdcxpool.passthrough) {
 		submit_share(gdata, doc);
 		return;
 	}
@@ -2432,7 +2432,7 @@ static void suggest_diff(connsock_t *cs, proxy_instance_t *proxy)
 	req = yyjson_mut_pack("{s:i,s:s, s:[I]}",
 			      "id", 41,
 			      "method", "mining.suggest",
-			      "params", ckpool.mindiff);
+			      "params", fdcxpool.mindiff);
 	ret = send_yyjson_msg(cs, req);
 	yyjson_mut_doc_free(req);
 	if (!ret) {
@@ -2775,9 +2775,9 @@ static bool sv2_proxy_handshake(proxy_instance_t *proxi, connsock_t *cs)
  */
 static bool sv2_proxy_wants_work_selection(const proxy_instance_t *proxi)
 {
-	if (proxi->subid || proxi->id < 0 || proxi->id >= ckpool.proxies)
+	if (proxi->subid || proxi->id < 0 || proxi->id >= fdcxpool.proxies)
 		return false;
-	return ckpool.proxyjds && ckpool.proxyjds[proxi->id];
+	return fdcxpool.proxyjds && fdcxpool.proxyjds[proxi->id];
 }
 
 static bool sv2_proxy_setup(proxy_instance_t *proxi, connsock_t *cs)
@@ -2959,8 +2959,8 @@ static bool sv2_proxy_open(proxy_instance_t *proxi, connsock_t *cs)
 				int U = (int)ok.extranonce_size;
 				int en1, en2, pad;
 
-				if (ckpool.nonce2length > 0) {
-					en2 = ckpool.nonce2length;
+				if (fdcxpool.nonce2length > 0) {
+					en2 = fdcxpool.nonce2length;
 					if (en2 > SV2_PROXY_SV1_EN2_MAX)
 						en2 = SV2_PROXY_SV1_EN2_MAX;
 					if (en2 > U)
@@ -2976,7 +2976,7 @@ static bool sv2_proxy_open(proxy_instance_t *proxi, connsock_t *cs)
 					if (en1 > SV2_PROXY_EN1VAR_MAX)
 						en1 = SV2_PROXY_EN1VAR_MAX;
 				} else {
-					/* Classic ckpool auto-split for small grants */
+					/* Classic fdcxpool auto-split for small grants */
 					if (U > 7)
 						en1 = 4;
 					else if (U > 5)
@@ -3072,7 +3072,7 @@ fail:
  */
 bool sv2_proxy_jd_channel(int proxy_id, struct sv2_jdc_channel *out)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	proxy_instance_t *proxi;
 	struct sv2_proxy *sp;
 
@@ -3108,7 +3108,7 @@ bool sv2_proxy_jd_channel(int proxy_id, struct sv2_jdc_channel *out)
  */
 bool sv2_proxy_set_custom_job(const struct sv2_jdc_custom_job *cj)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	struct sv2_set_custom_mining_job req;
 	struct sv2_jdc_template *t;
 	struct sv2_proxy_job stage;
@@ -3321,7 +3321,7 @@ static void sv2_proxy_send_job(proxy_instance_t *proxi, struct sv2_proxy_job *jo
 			       bool clean)
 {
 	struct sv2_proxy *sp = proxi->sv2p;
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	notify_instance_t *ni;
 	uint8_t flip[32];
 	int i;
@@ -3431,7 +3431,7 @@ static void sv2_proxy_custom_solve(proxy_instance_t *proxi, int64_t notify_id,
 	uint8_t coinbase[1024], merkle[64], root[32], header[80], hash[32];
 	uint8_t prevbin[32], flip[32];
 	struct sv2_jdc_solution sol;
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	double sdiff = 0, netdiff = 0;
 	notify_instance_t *ni;
 	size_t cblen, dcblen;
@@ -3541,7 +3541,7 @@ static void sv2_proxy_submit_share(proxy_instance_t *proxi, yyjson_mut_val *val,
 				   int64_t client_id)
 {
 	struct sv2_proxy *sp = proxi->sv2p;
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	notify_instance_t *ni;
 	struct sv2_submit_shares_extended sub;
 	struct sv2_pending_share *ps;
@@ -3723,7 +3723,7 @@ static void sv2_proxy_handle_frame(proxy_instance_t *proxi, const uint8_t *frame
 			break;
 		/*
 		 * A pool fee bump on the tip our declared work is on must not
-		 * replace it. ckpool stops sending its own
+		 * replace it. fdcxpool stops sending its own
 		 * jobs to a channel that has custom work, but nothing in the
 		 * protocol obliges a pool to, and the job is still stored so a
 		 * share arriving against it maps back to its job_id.
@@ -3761,7 +3761,7 @@ static void sv2_proxy_handle_frame(proxy_instance_t *proxi, const uint8_t *frame
 		sp->snph_min_ntime = p.min_ntime;
 		sp->have_prevhash = true;
 		/*
-		 * ckpool's JDS drops a channel's custom jobs as soon as its own tip
+		 * fdcxpool's JDS drops a channel's custom jobs as soon as its own tip
 		 * moves (channel_clear_custom_locked), so custom work only outlives
 		 * a SetNewPrevHash that repeats the tip it was declared on.
 		 */
@@ -4244,7 +4244,7 @@ static bool proxy_alive(proxy_instance_t *proxi, connsock_t *cs,
 	}
 #endif
 
-	if (ckpool.node) {
+	if (fdcxpool.node) {
 		if (!node_stratum(cs, proxi)) {
 			LOGWARNING("Failed initial node setup to %s:%s !",
 				   cs->url, cs->port);
@@ -4253,7 +4253,7 @@ static bool proxy_alive(proxy_instance_t *proxi, connsock_t *cs,
 		ret = true;
 		goto out;
 	}
-	if (ckpool.passthrough) {
+	if (fdcxpool.passthrough) {
 		if (!passthrough_stratum(cs, proxi)) {
 			LOGWARNING("Failed initial passthrough to %s:%s !",
 				   cs->url, cs->port);
@@ -4274,7 +4274,7 @@ static bool proxy_alive(proxy_instance_t *proxi, connsock_t *cs,
 	}
 	parent->subscribe_status = STATUS_SUCCESS;
 
-	if (!ckpool.passthrough)
+	if (!fdcxpool.passthrough)
 		send_subscribe(proxi);
 	if (!auth_stratum(cs, proxi)) {
 		if (!pinging) {
@@ -4288,7 +4288,7 @@ static bool proxy_alive(proxy_instance_t *proxi, connsock_t *cs,
 	parent->auth_status = STATUS_SUCCESS;
 	proxi->authorised = ret = true;
 	parent->backoff = 0;
-	if (ckpool.mindiff > 1)
+	if (fdcxpool.mindiff > 1)
 		suggest_diff(cs, proxi);
 out:
 	if (!ret) {
@@ -4320,7 +4320,7 @@ out:
 static void *proxy_recruit(void *arg)
 {
 	proxy_instance_t *proxy, *parent = (proxy_instance_t *)arg;
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	bool recruit, alive;
 
 	pthread_detach(pthread_self());
@@ -4444,7 +4444,7 @@ static void *passthrough_recv(void *arg)
 		 * here */
 		if (likely(ret > 0)) {
 			LOGDEBUG("Passthrough recv received upstream msg: %s", cs->buf);
-			send_proc(ckpool.connector, cs->buf);
+			send_proc(fdcxpool.connector, cs->buf);
 		} else if (ret < 0) {
 			/* Read failure */
 			LOGWARNING("Passthrough %d:%s failed to read_socket_line in passthrough_recv, attempting reconnect",
@@ -4483,7 +4483,7 @@ static void *proxy_recv(void *arg)
 	proxy_instance_t *proxi = (proxy_instance_t *)arg;
 	connsock_t *cs = &proxi->cs;
 	proxy_instance_t *subproxy;
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	struct epoll_event event;
 	bool alive;
 	int epfd;
@@ -4698,7 +4698,7 @@ static void *proxy_recv(void *arg)
 /* Thread that handles all received messages from user proxies */
 static void *userproxy_recv(void __maybe_unused *arg)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	struct epoll_event event;
 	int epfd;
 
@@ -4858,10 +4858,10 @@ static proxy_instance_t *wait_best_proxy(gdata_t *gdata)
 		/* Send reject message if we are unable to find an active
 		 * proxy for more than 5 seconds */
 		if (!((retries++) % 5))
-			send_proc(ckpool.connector, "reject");
+			send_proc(fdcxpool.connector, "reject");
 		sleep(1);
 	}
-	send_proc(ckpool.connector, ret ? "accept" : "reject");
+	send_proc(fdcxpool.connector, ret ? "accept" : "reject");
 	return ret;
 }
 
@@ -4980,7 +4980,7 @@ static void add_userproxy(gdata_t *gdata, const int userid,
 	int id;
 
 	mutex_lock(&gdata->lock);
-	id = ckpool.proxies++;
+	id = fdcxpool.proxies++;
 	proxy = __add_userproxy(gdata, id, userid, newurl, newauth, newpass);
 	mutex_unlock(&gdata->lock);
 
@@ -5018,14 +5018,14 @@ static void parse_addproxy(gdata_t *gdata, const int sockd, const char *buf)
 	}
 
 	mutex_lock(&gdata->lock);
-	id = ckpool.proxies++;
+	id = fdcxpool.proxies++;
 	if (global) {
-		ckpool.proxyurl = realloc(ckpool.proxyurl, sizeof(char **) * ckpool.proxies);
-		ckpool.proxyauth = realloc(ckpool.proxyauth, sizeof(char **) * ckpool.proxies);
-		ckpool.proxypass = realloc(ckpool.proxypass, sizeof(char **) * ckpool.proxies);
-		ckpool.proxyurl[id] = url;
-		ckpool.proxyauth[id] = auth;
-		ckpool.proxypass[id] = pass;
+		fdcxpool.proxyurl = realloc(fdcxpool.proxyurl, sizeof(char **) * fdcxpool.proxies);
+		fdcxpool.proxyauth = realloc(fdcxpool.proxyauth, sizeof(char **) * fdcxpool.proxies);
+		fdcxpool.proxypass = realloc(fdcxpool.proxypass, sizeof(char **) * fdcxpool.proxies);
+		fdcxpool.proxyurl[id] = url;
+		fdcxpool.proxyauth[id] = auth;
+		fdcxpool.proxypass[id] = pass;
 		proxy = __add_proxy(gdata, id);
 	} else
 		proxy = __add_userproxy(gdata, id, userid, url, auth, pass);
@@ -5409,13 +5409,13 @@ static void parse_globaluser(gdata_t *gdata, const char *buf)
 	LOGDEBUG("Checking userproxy proxy %d user %d:%"PRId64" worker %s pass %s",
 		 proxyid, userid, clientid, username, pass);
 
-	if (unlikely(proxyid >= ckpool.proxies)) {
+	if (unlikely(proxyid >= fdcxpool.proxies)) {
 		LOGWARNING("Trying to find non-existent proxy id %d in parse_globaluser", proxyid);
 		return;
 	}
 
 	mutex_lock(&gdata->lock);
-	url = ckpool.proxyurl[proxyid];
+	url = fdcxpool.proxyurl[proxyid];
 	HASH_ITER(hh, gdata->proxies, proxy, tmp) {
 		if (!strcmp(proxy->auth, username)) {
 			found = true;
@@ -5433,7 +5433,7 @@ static void proxy_loop(proc_instance_t *pi)
 {
 	proxy_instance_t *proxi = NULL, *cproxy;
 	server_instance_t *si = NULL, *old_si;
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	unix_msg_t *umsg = NULL;
 	connsock_t *cs = NULL;
 	char *buf = NULL;
@@ -5441,7 +5441,7 @@ static void proxy_loop(proc_instance_t *pi)
 reconnect:
 	clear_unix_msg(&umsg);
 
-	if (ckpool.node) {
+	if (fdcxpool.node) {
 		old_si = si;
 		si = live_server(gdata);
 		if (!si)
@@ -5461,12 +5461,12 @@ reconnect:
 	if (proxi != cproxy) {
 		gdata->current_proxy = proxi = cproxy;
 		LOGWARNING("Successfully connected to pool %d %s as proxy%s",
-			   proxi->id, proxi->url, ckpool.passthrough ? " in passthrough mode" : "");
+			   proxi->id, proxi->url, fdcxpool.passthrough ? " in passthrough mode" : "");
 	}
 
-	if (unlikely(!ckpool.generator_ready)) {
-		ckpool.generator_ready = true;
-		LOGWARNING("%s generator ready", ckpool.name);
+	if (unlikely(!fdcxpool.generator_ready)) {
+		fdcxpool.generator_ready = true;
+		LOGWARNING("%s generator ready", fdcxpool.name);
 	}
 retry:
 	clear_unix_msg(&umsg);
@@ -5512,7 +5512,7 @@ retry:
 		ret = submit_block(cs, buf + 12 + 64 + 1);
 		memset(buf + 12 + 64, 0, 1);
 		sprintf(blockmsg, "%sblock:%s", ret ? "" : "no", buf + 12);
-		send_proc(ckpool.stratifier, blockmsg);
+		send_proc(fdcxpool.stratifier, blockmsg);
 	} else if (cmdmatch(buf, "submittxn:")) {
 		if (unlikely(strlen(buf) < 11)) {
 			LOGWARNING("Got zero length submittxn");
@@ -5520,7 +5520,7 @@ retry:
 		}
 		submit_txn(cs, buf + 10);
 	} else if (cmdmatch(buf, "loglevel")) {
-		sscanf(buf, "loglevel=%d", &ckpool.loglevel);
+		sscanf(buf, "loglevel=%d", &fdcxpool.loglevel);
 	} else if (cmdmatch(buf, "ping")) {
 		LOGDEBUG("Proxy received ping request");
 		send_unix_msg(umsg->sockd, "pong");
@@ -5540,7 +5540,7 @@ out:
  * reconnect if a higher priority one is available. */
 static void *server_watchdog(void __maybe_unused *arg)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 
 	rename_proc("swatchdog");
 
@@ -5552,15 +5552,15 @@ static void *server_watchdog(void __maybe_unused *arg)
 		int i;
 
 		cksleep_prepare_r(&timer_t);
-		for (i = 0; i < ckpool.btcds; i++) {
-			server_instance_t *si  = ckpool.servers[i];
+		for (i = 0; i < fdcxpool.btcds; i++) {
+			server_instance_t *si  = fdcxpool.servers[i];
 
 			/* Have we reached the current server? */
 			if (server_alive(si, true) && !best)
 				best = si;
 		}
 		if (best && best != gdata->current_si)
-			send_proc(ckpool.generator, "reconnect");
+			send_proc(fdcxpool.generator, "reconnect");
 		cksleep_ms_r(&timer_t, 5000);
 	}
 	return NULL;
@@ -5571,17 +5571,17 @@ static void setup_servers(void)
 	pthread_t pth_watchdog;
 	int i;
 
-	ckpool.servers = ckalloc(sizeof(server_instance_t *) * ckpool.btcds);
-	for (i = 0; i < ckpool.btcds; i++) {
+	fdcxpool.servers = ckalloc(sizeof(server_instance_t *) * fdcxpool.btcds);
+	for (i = 0; i < fdcxpool.btcds; i++) {
 		server_instance_t *si;
 		connsock_t *cs;
 
-		ckpool.servers[i] = ckzalloc(sizeof(server_instance_t));
-		si = ckpool.servers[i];
-		si->url = ckpool.btcdurl[i];
-		si->auth = ckpool.btcdauth[i];
-		si->pass = ckpool.btcdpass[i];
-		si->notify = ckpool.btcdnotify[i];
+		fdcxpool.servers[i] = ckzalloc(sizeof(server_instance_t));
+		si = fdcxpool.servers[i];
+		si->url = fdcxpool.btcdurl[i];
+		si->auth = fdcxpool.btcdauth[i];
+		si->pass = fdcxpool.btcdpass[i];
+		si->notify = fdcxpool.btcdnotify[i];
 		si->id = i;
 		cs = &si->cs;
 		cksem_init(&cs->sem);
@@ -5599,13 +5599,13 @@ static void server_mode(proc_instance_t *pi)
 
 	gen_loop(pi);
 
-	for (i = 0; i < ckpool.btcds; i++) {
-		server_instance_t *si = ckpool.servers[i];
+	for (i = 0; i < fdcxpool.btcds; i++) {
+		server_instance_t *si = fdcxpool.servers[i];
 
 		kill_server(si);
 		dealloc(si);
 	}
-	dealloc(ckpool.servers);
+	dealloc(fdcxpool.servers);
 }
 
 static proxy_instance_t *__add_proxy(gdata_t *gdata, const int id)
@@ -5615,11 +5615,11 @@ static proxy_instance_t *__add_proxy(gdata_t *gdata, const int id)
 	gdata->proxies_generated++;
 	proxy = ckzalloc(sizeof(proxy_instance_t));
 	proxy->id = id;
-	proxy->url = strdup(ckpool.proxyurl[id]);
+	proxy->url = strdup(fdcxpool.proxyurl[id]);
 	proxy->baseurl = strdup(proxy->url);
-	proxy->auth = strdup(ckpool.proxyauth[id]);
-	if (ckpool.proxypass[id])
-		proxy->pass = strdup(ckpool.proxypass[id]);
+	proxy->auth = strdup(fdcxpool.proxyauth[id]);
+	if (fdcxpool.proxypass[id])
+		proxy->pass = strdup(fdcxpool.proxypass[id]);
 	else
 		proxy->pass = strdup("");
 #ifdef HAVE_SV2
@@ -5628,7 +5628,7 @@ static proxy_instance_t *__add_proxy(gdata_t *gdata, const int id)
 	if (!proxy_parse_sv2_url(proxy)) {
 		LOGWARNING("Disabling proxy %d: invalid SV2 upstream URL %s", id, proxy->url);
 		proxy->disabled = true;
-	} else if (!proxy->sv2 && ckpool.proxyjds && ckpool.proxyjds[id]) {
+	} else if (!proxy->sv2 && fdcxpool.proxyjds && fdcxpool.proxyjds[id]) {
 		/*
 		 * Whether a url is SV2 is settled by the authority key in its path,
 		 * which validate_jd_config() cannot check: at config time a keyless
@@ -5650,7 +5650,7 @@ static proxy_instance_t *__add_proxy(gdata_t *gdata, const int id)
 
 static void proxy_mode(proc_instance_t *pi)
 {
-	gdata_t *gdata = ckpool.gdata;
+	gdata_t *gdata = fdcxpool.gdata;
 	proxy_instance_t *proxy;
 	int i;
 
@@ -5658,7 +5658,7 @@ static void proxy_mode(proc_instance_t *pi)
 	mutex_init(&gdata->notify_lock);
 	mutex_init(&gdata->share_lock);
 
-	if (ckpool.node)
+	if (fdcxpool.node)
 		setup_servers();
 
 #ifdef HAVE_SV2
@@ -5669,9 +5669,9 @@ static void proxy_mode(proc_instance_t *pi)
 #endif
 
 	/* Create all our proxy structures and pointers */
-	for (i = 0; i < ckpool.proxies; i++) {
+	for (i = 0; i < fdcxpool.proxies; i++) {
 		proxy = __add_proxy(gdata, i);
-		if (ckpool.passthrough) {
+		if (fdcxpool.passthrough) {
 			create_pthread(&proxy->pth_precv, passthrough_recv, proxy);
 			proxy->passsends = create_ckmsgq("passsend", &passthrough_send);
 		} else {
@@ -5692,13 +5692,13 @@ void *generator(void *arg)
 	gdata_t *gdata;
 
 	rename_proc(pi->processname);
-	LOGWARNING("%s generator starting", ckpool.name);
+	LOGWARNING("%s generator starting", fdcxpool.name);
 	gdata = ckzalloc(sizeof(gdata_t));
-	ckpool.gdata = gdata;
+	fdcxpool.gdata = gdata;
 
-	if (ckpool.proxy) {
+	if (fdcxpool.proxy) {
 		/* Wait for the stratifier to be ready for us */
-		while (!ckpool.stratifier_ready)
+		while (!fdcxpool.stratifier_ready)
 			cksleep_ms(10);
 		proxy_mode(pi);
 	} else

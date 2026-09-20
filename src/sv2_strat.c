@@ -312,7 +312,7 @@ static bool channel_lookup_job_locked(struct sv2_channel *ch, uint32_t job_id,
 /*
  * Spec §5.3.16 / §5.3.15 / §5.3.18: SubmitShares carries full nVersion.
  * When version_rolling is false the client MUST use the job version as-is.
- * When true, only bits in ckpool.version_mask (BIP320 / pool policy) may
+ * When true, only bits in fdcxpool.version_mask (BIP320 / pool policy) may
  * differ from the job version — same rule as SV1 invalid-version-mask.
  */
 static bool sv2_submit_version_ok(uint32_t submitted, uint32_t job_version,
@@ -320,7 +320,7 @@ static bool sv2_submit_version_ok(uint32_t submitted, uint32_t job_version,
 {
 	if (!version_rolling)
 		return submitted == job_version;
-	return ((submitted ^ job_version) & ~ckpool.version_mask) == 0;
+	return ((submitted ^ job_version) & ~fdcxpool.version_mask) == 0;
 }
 
 /* Drop all custom jobs (tip change). Pool-template slots stay. */
@@ -571,7 +571,7 @@ static int target_cmp_le(const uint8_t a[32], const uint8_t b[32])
 }
 
 /*
- * True if a wire f32 is finite. Screened by bit pattern deliberately: ckpool
+ * True if a wire f32 is finite. Screened by bit pattern deliberately: fdcxpool
  * unmasks FE_INVALID, and on x86-64 both (double)f and isfinite(f) compile to
  * SSE ops that raise #IA — and so SIGFPE — when f is a *signalling* NaN. A
  * guard written as isfinite(f) faults on exactly the input it exists to
@@ -610,8 +610,8 @@ static double clamp_channel_diff(double diff)
  */
 static double server_diff_floor(int server)
 {
-	if (ckpool.server_highdiff && server >= 0 && server < ckpool.serverurls &&
-	    ckpool.server_highdiff[server])
+	if (fdcxpool.server_highdiff && server >= 0 && server < fdcxpool.serverurls &&
+	    fdcxpool.server_highdiff[server])
 		return (double)fdcxpool.highdiff;
 	return 0.0;
 }
@@ -619,12 +619,12 @@ static double server_diff_floor(int server)
 static void choose_channel_diff(float nominal_hr, const uint8_t max_target[32],
 				double floor, double *diff_out)
 {
-	double diff = (double)ckpool.startdiff;
-	double mindiff = (double)ckpool.mindiff;
+	double diff = (double)fdcxpool.startdiff;
+	double mindiff = (double)fdcxpool.mindiff;
 	double hr;
 	double max_diff;
 
-	/* Highdiff port raises the effective minimum (never below ckpool.mindiff). */
+	/* Highdiff port raises the effective minimum (never below fdcxpool.mindiff). */
 	if (floor > mindiff)
 		mindiff = floor;
 
@@ -644,8 +644,8 @@ static void choose_channel_diff(float nominal_hr, const uint8_t max_target[32],
 	}
 	if (diff < mindiff)
 		diff = mindiff;
-	if (ckpool.maxdiff && diff > (double)ckpool.maxdiff)
-		diff = (double)ckpool.maxdiff;
+	if (fdcxpool.maxdiff && diff > (double)fdcxpool.maxdiff)
+		diff = (double)fdcxpool.maxdiff;
 	/*
 	 * max_target is the easiest allowed target (largest U256) → minimum
 	 * allowed difficulty. Harder (higher diff / smaller target) is always
@@ -661,7 +661,7 @@ static void assign_enonce1(struct sv2_channel *ch, int64_t client_id, uint32_t c
 {
 	uint32_t mixed;
 
-	ch->enonce1_len = (uint8_t)ckpool.nonce1length;
+	ch->enonce1_len = (uint8_t)fdcxpool.nonce1length;
 	if (ch->enonce1_len < 2 || ch->enonce1_len > 8)
 		ch->enonce1_len = 4;
 	memset(ch->enonce1, 0, sizeof(ch->enonce1));
@@ -716,7 +716,7 @@ static void push_pool_job_standard(struct sv2_channel *ch, bool future_first)
 		job_id = ++ch->job_seq;
 	/* NewMiningJob: BIP320 bits may be rolled (mask is pool policy). */
 	channel_note_job_locked(ch, job_id, wb_id, false, NULL, version,
-				ckpool.version_mask != 0);
+				fdcxpool.version_mask != 0);
 	mutex_unlock(&sv2_lock);
 
 	job.channel_id = ch->channel_id;
@@ -761,7 +761,7 @@ static void push_pool_job_extended(struct sv2_channel *ch, bool future_first)
 		return;
 	}
 
-	rolling = (ckpool.version_mask != 0);
+	rolling = (fdcxpool.version_mask != 0);
 
 	ensure_lock();
 	mutex_lock(&sv2_lock);
@@ -918,7 +918,7 @@ static uint8_t *handle_setup(struct sv2_client *c, const uint8_t *payload,
 
 		if ((sc.flags & SV2_FLAG_REQUIRES_WORK_SELECTION) && !sv2_jd_enabled())
 			bad_flags |= SV2_FLAG_REQUIRES_WORK_SELECTION;
-		if ((sc.flags & SV2_FLAG_REQUIRES_VERSION_ROLLING) && !ckpool.version_mask)
+		if ((sc.flags & SV2_FLAG_REQUIRES_VERSION_ROLLING) && !fdcxpool.version_mask)
 			bad_flags |= SV2_FLAG_REQUIRES_VERSION_ROLLING;
 		if (bad_flags) {
 			memset(&err, 0, sizeof(err));
@@ -986,7 +986,7 @@ static uint8_t *handle_open_standard(struct sv2_client *c, const uint8_t *payloa
 		memset(&err, 0, sizeof(err));
 		err.request_id = o.request_id;
 		snprintf(err.error_code, sizeof(err.error_code),
-			 ckpool.btcsolo ? "invalid-username" : "unauthorized-worker");
+			 fdcxpool.btcsolo ? "invalid-username" : "unauthorized-worker");
 		if (!sv2_encode_open_channel_error(pbuf, sizeof(pbuf), &plen, &err))
 			return NULL;
 		return reply_frame(SV2_MSG_OPEN_MINING_CHANNEL_ERROR, false, pbuf, plen, replylen);
@@ -1309,7 +1309,7 @@ static uint8_t *handle_open_extended(struct sv2_client *c, const uint8_t *payloa
 	choose_channel_diff(o.nominal_hash_rate, o.max_target, floor, &diff);
 
 	/* Negotiate extranonce_size: at least client min, at most pool enonce2 */
-	en2 = (uint16_t)ckpool.nonce2length;
+	en2 = (uint16_t)fdcxpool.nonce2length;
 	if (en2 < 2)
 		en2 = 8;
 	if (o.min_extranonce_size > en2) {
@@ -1346,7 +1346,7 @@ static uint8_t *handle_open_extended(struct sv2_client *c, const uint8_t *payloa
 		memset(&err, 0, sizeof(err));
 		err.request_id = o.request_id;
 		snprintf(err.error_code, sizeof(err.error_code),
-			 ckpool.btcsolo ? "invalid-username" : "unauthorized-worker");
+			 fdcxpool.btcsolo ? "invalid-username" : "unauthorized-worker");
 		if (!sv2_encode_open_channel_error(pbuf, sizeof(pbuf), &plen, &err))
 			return NULL;
 		return reply_frame(SV2_MSG_OPEN_MINING_CHANNEL_ERROR, false, pbuf, plen, replylen);
@@ -1532,7 +1532,7 @@ static uint8_t *handle_set_custom_mining_job(struct sv2_client *c, const uint8_t
 	ch->work_src = SV2_WORK_CUSTOM;
 	/* SetCustomMiningJob: BIP320 bits may be rolled (pool mask). */
 	channel_note_job_locked(ch, job_id, wb_id, true, cj, cj->version,
-				ckpool.version_mask != 0);
+				fdcxpool.version_mask != 0);
 	mutex_unlock(&sv2_lock);
 
 	memset(&ok, 0, sizeof(ok));
@@ -2095,7 +2095,7 @@ char *sv2_strat_stats_json(void)
 	int clients, channels, jd_clients;
 	char *s;
 
-	if (!ckpool.sv2urls && !ckpool.sv2jdurls)
+	if (!fdcxpool.sv2urls && !fdcxpool.sv2jdurls)
 		return NULL;
 	ensure_lock();
 	mutex_lock(&sv2_lock);

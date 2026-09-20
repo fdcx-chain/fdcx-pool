@@ -41,7 +41,7 @@
 #define UNIX_PATH_MAX 108
 #endif
 
-/* Only ever set by ckpool's --testconfig; see the quit() macro. */
+/* Only ever set by fdcxpool's --testconfig; see the quit() macro. */
 bool quit_zero_is_failure;
 
 /* We use a weak function as a simple printf within the library that can be

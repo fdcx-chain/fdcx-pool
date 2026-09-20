@@ -300,7 +300,7 @@ struct stratum_instance {
 	int user_id;
 	int server; /* Which server is this instance bound to */
 
-	ckpool_t *ckp;
+	fdcxpool_t *ckp;
 
 	time_t last_txns; /* Last time this worker requested txn hashes */
 	time_t disconnected_time; /* Time this instance disconnected */
@@ -432,7 +432,7 @@ struct txntable {
 #define ID_HEARTBEAT 9
 
 struct stratifier_data {
-	ckpool_t *ckp;
+	fdcxpool_t *ckp;
 
 	char txnbin[48];
 	int txnlen;
@@ -593,7 +593,7 @@ static void generate_coinbase(workbase_t *wb)
 {
 	uint64_t u64, g64, d64 = 0;
 	uint32_t u32;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	char header[272];
 	int len, ofs = 0;
 	ts_t now;
@@ -610,7 +610,7 @@ static void generate_coinbase(workbase_t *wb)
 	ofs++; // Script length is filled in at the end @wb->coinb1bin[41];
 
 	/* Put block height at start of template */
-	if (unlikely(ckpool.regtest))
+	if (unlikely(fdcxpool.regtest))
 		len = ser_bip34_height(wb->coinb1bin + ofs, wb->height);
 	else
 		len = ser_number(wb->coinb1bin + ofs, wb->height);
@@ -637,8 +637,8 @@ static void generate_coinbase(workbase_t *wb)
 	len = ser_number(wb->coinb1bin + ofs, now.tv_nsec);
 	ofs += len;
 
-	wb->enonce1varlen = ckpool.nonce1length;
-	wb->enonce2varlen = ckpool.nonce2length;
+	wb->enonce1varlen = fdcxpool.nonce1length;
+	wb->enonce2varlen = fdcxpool.nonce2length;
 	wb->coinb1bin[ofs++] = wb->enonce1varlen + wb->enonce2varlen;
 
 	wb->coinb1len = ofs;
@@ -651,13 +651,13 @@ static void generate_coinbase(workbase_t *wb)
 	wb->coinb2bin = ckzalloc(512);
 	memcpy(wb->coinb2bin, "\x0a\x63\x6b\x70\x6f\x6f\x6c", 7);
 	wb->coinb2len = 7;
-	if (ckpool.btcsig) {
-		int siglen = strlen(ckpool.btcsig);
+	if (fdcxpool.btcsig) {
+		int siglen = strlen(fdcxpool.btcsig);
 
-		LOGDEBUG("Len %d sig %s", siglen, ckpool.btcsig);
+		LOGDEBUG("Len %d sig %s", siglen, fdcxpool.btcsig);
 		if (siglen) {
 			wb->coinb2bin[wb->coinb2len++] = siglen;
-			memcpy(wb->coinb2bin + wb->coinb2len, ckpool.btcsig, siglen);
+			memcpy(wb->coinb2bin + wb->coinb2len, fdcxpool.btcsig, siglen);
 			wb->coinb2len += siglen;
 		}
 	}
@@ -674,8 +674,8 @@ static void generate_coinbase(workbase_t *wb)
 
 	// Generation value
 	g64 = wb->coinbasevalue;
-	if (ckpool.donvalid && ckpool.donation > 0) {
-		double dbl64 = (double)g64 / 100 * ckpool.donation;
+	if (fdcxpool.donvalid && fdcxpool.donation > 0) {
+		double dbl64 = (double)g64 / 100 * fdcxpool.donation;
 
 		d64 = dbl64;
 		g64 -= d64; // To guarantee integers add up to the original coinbasevalue
@@ -692,7 +692,7 @@ static void generate_coinbase(workbase_t *wb)
 	wb->coinb3len = 0;
 	wb->coinb3bin = ckzalloc(256 + wb->insert_witness * (8 + witnessdata_size + 2));
 
-	if (ckpool.donvalid && ckpool.donation > 0) {
+	if (fdcxpool.donvalid && fdcxpool.donation > 0) {
 		u64 = htole64(d64);
 		memcpy(wb->coinb3bin, &u64, sizeof(uint64_t));
 		wb->coinb3len += sizeof(uint64_t); //8
@@ -701,7 +701,7 @@ static void generate_coinbase(workbase_t *wb)
 		memcpy(wb->coinb3bin + wb->coinb3len, sdata->dontxnbin, sdata->dontxnlen);
 		wb->coinb3len += sdata->dontxnlen;
 	} else
-		ckpool.donation = 0;
+		fdcxpool.donation = 0;
 
 	if (wb->insert_witness) {
 		// 0 value
@@ -720,7 +720,7 @@ static void generate_coinbase(workbase_t *wb)
 	memcpy(&wb->coinb3bin[wb->coinb3len], &u32, sizeof(uint32_t));
 	wb->coinb3len += sizeof(uint32_t); //4
 
-	if (!ckpool.btcsolo) {
+	if (!fdcxpool.btcsolo) {
 		int coinbase_len, offset = 0;
 		char *coinbase, *cb;
 
@@ -734,16 +734,16 @@ static void generate_coinbase(workbase_t *wb)
 		dealloc(wb->coinb3bin);
 
 		/* Set this only once */
-		if (unlikely(!ckpool.coinbase_valid)) {
+		if (unlikely(!fdcxpool.coinbase_valid)) {
 			char *cbstr;
 
 			/* We have enough to test the validity of the coinbase here */
-			coinbase_len = wb->coinb1len + ckpool.nonce1length + ckpool.nonce2length + wb->coinb2len;
+			coinbase_len = wb->coinb1len + fdcxpool.nonce1length + fdcxpool.nonce2length + wb->coinb2len;
 			coinbase = ckzalloc(coinbase_len);
 			memcpy(coinbase, wb->coinb1bin, wb->coinb1len);
 			offset += wb->coinb1len;
 			/* Space for nonce1 and 2 */
-			offset += ckpool.nonce1length + ckpool.nonce2length;
+			offset += fdcxpool.nonce1length + fdcxpool.nonce2length;
 			memcpy(coinbase + offset, wb->coinb2bin, wb->coinb2len);
 			offset += wb->coinb2len;
 			cb = bin2hex(coinbase, offset);
@@ -760,23 +760,23 @@ static void generate_coinbase(workbase_t *wb)
 				exit(1);
 			}
 			free(cb);
-			ckpool.coinbase_valid = true;
-			LOGWARNING("Mining from any incoming username to address %s", ckpool.btcaddress);
-			if (ckpool.donation)
-				LOGWARNING("%.1f percent donation to %s", ckpool.donation, ckpool.donaddress);
+			fdcxpool.coinbase_valid = true;
+			LOGWARNING("Mining from any incoming username to address %s", fdcxpool.btcaddress);
+			if (fdcxpool.donation)
+				LOGWARNING("%.1f percent donation to %s", fdcxpool.donation, fdcxpool.donaddress);
 		}
-	} else if (unlikely(!ckpool.coinbase_valid)) {
+	} else if (unlikely(!fdcxpool.coinbase_valid)) {
 		/* Create a sample coinbase to test its validity in solo mode */
 		int coinbase_len, offset = 0;
 		char *coinbase, *cb;
 		char *cbstr;
 
-		coinbase_len = wb->coinb1len + ckpool.nonce1length + ckpool.nonce2length + wb->coinb2len +
+		coinbase_len = wb->coinb1len + fdcxpool.nonce1length + fdcxpool.nonce2length + wb->coinb2len +
 			       sdata->txnlen + wb->coinb3len + 1;
 		coinbase = ckzalloc(coinbase_len);
 		memcpy(coinbase, wb->coinb1bin, wb->coinb1len);
 		offset += wb->coinb1len;
-		offset += ckpool.nonce1length + ckpool.nonce2length;
+		offset += fdcxpool.nonce1length + fdcxpool.nonce2length;
 		memcpy(coinbase + offset, wb->coinb2bin, wb->coinb2len);
 		offset += wb->coinb2len;
 		coinbase[offset] = sdata->txnlen;
@@ -799,10 +799,10 @@ static void generate_coinbase(workbase_t *wb)
 			exit(1);
 		}
 		free(cb);
-		ckpool.coinbase_valid = true;
+		fdcxpool.coinbase_valid = true;
 		LOGWARNING("Mining solo to any incoming valid BTC address username");
-		if (ckpool.donation)
-			LOGWARNING("%.1f percent donation to %s", ckpool.donation, ckpool.donaddress);
+		if (fdcxpool.donation)
+			LOGWARNING("%.1f percent donation to %s", fdcxpool.donation, fdcxpool.donaddress);
 	}
 
 	/* Set this just for node compatibility, though it's unused */
@@ -845,8 +845,8 @@ static void clear_userwb(sdata_t *sdata, int64_t id)
 
 static void clear_workbase(workbase_t *wb)
 {
-	if (ckpool.btcsolo)
-		clear_userwb(ckpool.sdata, wb->id);
+	if (fdcxpool.btcsolo)
+		clear_userwb(fdcxpool.sdata, wb->id);
 	free(wb->flags);
 	free(wb->txn_data);
 	free(wb->txn_hashes);
@@ -1022,7 +1022,7 @@ static void send_node_workinfo(sdata_t *sdata, const workbase_t *wb)
 	}
 	ck_runlock(&sdata->instance_lock);
 
-	if (ckpool.remote)
+	if (fdcxpool.remote)
 		upstream_yydoc_msgtype(wb_doc, SM_WORKINFO);
 
 	yyjson_mut_doc_free(wb_doc);
@@ -1044,7 +1044,7 @@ static yyjson_mut_doc *generate_workinfo(const workbase_t *wb, const char *func)
 	sprintf(cdfield, "%lu,%lu", wb->gentime.tv_sec, wb->gentime.tv_nsec);
 
 	yyjson_mut_obj_add_int(doc, val, "workinfoid", wb->id);
-	yyjson_mut_obj_add_strcpy(doc, val, "poolinstance", ckpool.name);
+	yyjson_mut_obj_add_strcpy(doc, val, "poolinstance", fdcxpool.name);
 	yyjson_mut_obj_add_strcpy(doc, val, "transactiontree", wb->txn_hashes);
 	yyjson_mut_obj_add_strcpy(doc, val, "prevhash", wb->prevhash);
 	yyjson_mut_obj_add_strcpy(doc, val, "coinbase1", wb->coinb1);
@@ -1058,13 +1058,13 @@ static yyjson_mut_doc *generate_workinfo(const workbase_t *wb, const char *func)
 	yyjson_mut_obj_add_strcpy(doc, val, "createdate", cdfield);
 	yyjson_mut_obj_add_strcpy(doc, val, "createby", "code");
 	yyjson_mut_obj_add_strcpy(doc, val, "createcode", func);
-	yyjson_mut_obj_add_strcpy(doc, val, "createinet", ckpool.serverurl[0]);
+	yyjson_mut_obj_add_strcpy(doc, val, "createinet", fdcxpool.serverurl[0]);
 	return doc;
 }
 
 static void send_workinfo(sdata_t *sdata, const workbase_t *wb)
 {
-	if (!ckpool.proxy)
+	if (!fdcxpool.proxy)
 		send_node_workinfo(sdata, wb);
 }
 
@@ -1111,7 +1111,7 @@ static void generate_userwbs(sdata_t *sdata, workbase_t *wb)
  * pool mode but unique to each subproxy in proxy mode */
 static void add_base(sdata_t *sdata, workbase_t *wb, bool *new_block)
 {
-	sdata_t *ckp_sdata = ckpool.sdata;
+	sdata_t *ckp_sdata = fdcxpool.sdata;
 	pool_stats_t *stats = &sdata->stats;
 	/* Per-sdata last value: proxy mode has one sdata per subproxy. Comparing
 	 * against the pool-wide stat re-logged every notify when upstreams are
@@ -1133,8 +1133,8 @@ static void add_base(sdata_t *sdata, workbase_t *wb, bool *new_block)
 
 	/* Pool hashrate-%-of-network reporting: only the preferred parent
 	 * updates the shared copy so multi-network configs do not thrash it. */
-	update_global = !ckpool.proxy;
-	if (ckpool.proxy && sdata->subproxy) {
+	update_global = !fdcxpool.proxy;
+	if (fdcxpool.proxy && sdata->subproxy) {
 		proxy_t *cur;
 
 		mutex_lock(&ckp_sdata->proxy_lock);
@@ -1146,14 +1146,14 @@ static void add_base(sdata_t *sdata, workbase_t *wb, bool *new_block)
 		ckp_sdata->stats.network_diff = wb->network_diff;
 
 	if (wb->network_diff != old_diff) {
-		if (ckpool.proxy && sdata->subproxy)
+		if (fdcxpool.proxy && sdata->subproxy)
 			LOGWARNING("Network diff set to %.1f (proxy %d:%d)",
 				   wb->network_diff, sdata->subproxy->id,
 				   sdata->subproxy->subid);
 		else
 			LOGWARNING("Network diff set to %.1f", wb->network_diff);
 	}
-	len = strlen(ckpool.logdir) + 8 + 1 + 16 + 1;
+	len = strlen(fdcxpool.logdir) + 8 + 1 + 16 + 1;
 	wb->logdir = ckzalloc(len);
 
 	/* In proxy mode, the wb->id is received in the notify update and
@@ -1161,7 +1161,7 @@ static void add_base(sdata_t *sdata, workbase_t *wb, bool *new_block)
 	 * setting the workbase_id */
 	ck_wlock(&sdata->workbase_lock);
 	ckp_sdata->workbases_generated++;
-	if (!ckpool.proxy)
+	if (!fdcxpool.proxy)
 		wb->mapped_id = wb->id = sdata->workbase_id++;
 	else
 		sdata->workbase_id = wb->id;
@@ -1175,15 +1175,15 @@ static void add_base(sdata_t *sdata, workbase_t *wb, bool *new_block)
 		__bin2hex(sdata->lastswaphash, swap, 32);
 		sdata->blockchange_id = wb->id;
 	}
-	if (*new_block && ckpool.logshares) {
-		sprintf(wb->logdir, "%s%08x/", ckpool.logdir, wb->height);
+	if (*new_block && fdcxpool.logshares) {
+		sprintf(wb->logdir, "%s%08x/", fdcxpool.logdir, wb->height);
 		ret = mkdir(wb->logdir, 0750);
 		if (unlikely(ret && errno != EEXIST))
 			LOGERR("Failed to create log directory %s", wb->logdir);
 	}
 	sprintf(wb->idstring, "%016lx", wb->id);
-	if (ckpool.logshares)
-		sprintf(wb->logdir, "%s%08x/%s", ckpool.logdir, wb->height, wb->idstring);
+	if (fdcxpool.logshares)
+		sprintf(wb->logdir, "%s%08x/%s", fdcxpool.logdir, wb->height, wb->idstring);
 
 	HASH_ADD_I64(sdata->workbases, id, wb);
 	if (sdata->current_workbase)
@@ -1216,13 +1216,13 @@ static void add_base(sdata_t *sdata, workbase_t *wb, bool *new_block)
 
 	/* This wb can't be pulled out from under us so no workbase lock is
 	 * required to generate_userwbs */
-	if (ckpool.btcsolo)
+	if (fdcxpool.btcsolo)
 		generate_userwbs(sdata, wb);
 
 	if (*new_block)
 		purge_share_hashtable(sdata, wb->id);
 
-	if (!ckpool.passthrough)
+	if (!fdcxpool.passthrough)
 		send_workinfo(sdata, wb);
 }
 
@@ -1238,10 +1238,10 @@ static void submit_transaction(const char *hash)
 {
 	char *buf;
 
-	if (unlikely(!ckpool.generator_ready))
+	if (unlikely(!fdcxpool.generator_ready))
 		return;
 	ASPRINTF(&buf, "submittxn:%s", hash);
-	send_proc(ckpool.generator,buf);
+	send_proc(fdcxpool.generator,buf);
 	free(buf);
 }
 
@@ -1255,7 +1255,7 @@ static bool add_txn(sdata_t *sdata, txntable_t **txns, const char *hash,
 
 	/* Don't waste our time with a transaction hashlist if we don't have
 	 * any trusted or node servers configured */
-	if (!ckpool.trusted && !ckpool.nodeserver)
+	if (!fdcxpool.trusted && !fdcxpool.nodeserver)
 		return found;
 
 	/* Look for transactions we already know about and increment their
@@ -1296,7 +1296,7 @@ static bool add_txn(sdata_t *sdata, txntable_t **txns, const char *hash,
 	}
 
 	txn->seen = true;
-	if (!local || ckpool.node)
+	if (!local || fdcxpool.node)
 		txn->refcount = REFCOUNT_REMOTE;
 	else
 		txn->refcount = REFCOUNT_LOCAL;
@@ -1342,7 +1342,7 @@ static void send_node_transactions(sdata_t *sdata, yyjson_mut_doc *txn_doc)
 	}
 	ck_runlock(&sdata->instance_lock);
 
-	if (ckpool.remote)
+	if (fdcxpool.remote)
 		upstream_yydoc_msgtype(txn_doc, SM_TRANSACTIONS);
 
 	if (bulk_send) {
@@ -1428,7 +1428,7 @@ static void update_txns(sdata_t *sdata, txntable_t *txns, bool local)
 	 * case they've been removed from its mempool as well and we need them
 	 * again in the future for a remote workinfo that hasn't forgotten
 	 * about them. */
-	if (purged && ckpool.nodeservers)
+	if (purged && fdcxpool.nodeservers)
 		submit_transaction_array(purged_txns);
 	yyjson_mut_doc_free(doc);
 
@@ -1634,7 +1634,7 @@ static workbase_t *build_ipc_workbase(void)
 	int count = 0, i;
 	uint32_t v;
 
-	if (mining_ipc_create_new_block(ckpool.btc_template_svc, &tmpl))
+	if (mining_ipc_create_new_block(fdcxpool.btc_template_svc, &tmpl))
 		return NULL;
 	if (mining_ipc_template_header(tmpl, header) ||
 	    mining_ipc_template_coinbase(tmpl, &cb) ||
@@ -1644,11 +1644,11 @@ static workbase_t *build_ipc_workbase(void)
 	}
 
 	wb = ckzalloc(sizeof(workbase_t));
-	wb->ckp = &ckpool;
+	wb->ckp = &fdcxpool;
 	wb->ipc = true;
 	wb->tmpl = tmpl;
 
-	/* Header-derived fields in ckpool's stratum-display format. */
+	/* Header-derived fields in fdcxpool's stratum-display format. */
 	memcpy(&v, header, 4);
 	wb->version = v;
 	snprintf(wb->bbversion, 9, "%08x", v);
@@ -1677,7 +1677,7 @@ static workbase_t *build_ipc_workbase(void)
 	 * scriptPubKey is OP_RETURN <push 36> aa21a9ed <32 byte hash>, i.e.
 	 * output layout value(8) scriptlen(1) 6a 24 aa 21 a9 ed <hash>, so bytes
 	 * 9..14 are 6a 24 aa 21 a9 ed and the 36-byte witnessdata starts at 11.
-	 * ckpool can only represent the commitment in its coinbase, so any other
+	 * fdcxpool can only represent the commitment in its coinbase, so any other
 	 * required output means the template must be built from getblocktemplate
 	 * instead. */
 	for (i = 0; i < cb.required_outputs_count; i++) {
@@ -1742,7 +1742,7 @@ static void block_update(int *prio)
 {
 	bool new_block = false, ret = false;
 	const char *witnessdata_check;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	yyjson_val *txn_array;
 	txntable_t *txns = NULL;
 	int retries = 0;
@@ -1751,7 +1751,7 @@ static void block_update(int *prio)
 #ifdef HAVE_CAPNP
 	/* Prefer the mining IPC interface for block templates when enabled and
 	 * ready, falling back to getblocktemplate below on any failure. */
-	if (ckpool.btc_template_svc && mining_ipc_service_ready(ckpool.btc_template_svc)) {
+	if (fdcxpool.btc_template_svc && mining_ipc_service_ready(fdcxpool.btc_template_svc)) {
 		wb = build_ipc_workbase();
 		if (unlikely(!wb))
 			LOGWARNING("IPC template generation failed, falling back to getblocktemplate");
@@ -1792,7 +1792,7 @@ retry:
 
 	if (new_block)
 		LOGNOTICE("Block hash changed to %s", sdata->lastswaphash);
-	if (ckpool.btcsolo)
+	if (fdcxpool.btcsolo)
 		stratum_broadcast_updates(sdata, new_block);
 	else
 		stratum_broadcast_update(sdata, wb, new_block);
@@ -1806,7 +1806,7 @@ retry:
 	 * forward the next notify in case of a new block. */
 	sdata->update_time = time(NULL);
 	if (new_block)
-		sdata->update_time -= ckpool.update_interval / 2;
+		sdata->update_time -= fdcxpool.update_interval / 2;
 out:
 
 	cksem_post(&sdata->update_sem);
@@ -1873,9 +1873,9 @@ static void request_txns(sdata_t *sdata, yyjson_mut_doc *doc)
 
 	yyjson_mut_obj_add_val(doc, val, "hash", yyjson_mut_doc_get_root(doc));
 	yyjson_mut_doc_set_root(doc, val);
-	if (ckpool.remote)
+	if (fdcxpool.remote)
 		upstream_yydoc_msgtype(doc, SM_REQTXNS);
-	else if (ckpool.node) {
+	else if (fdcxpool.node) {
 		/* Nodes have no way to signal upstream pool yet */
 	} else {
 		/* We don't know which remote sent the transaction hash so ask
@@ -1985,7 +1985,7 @@ static bool rebuild_txns(sdata_t *sdata, workbase_t *wb)
 	} else {
 		if (!sdata->wbincomplete) {
 			sdata->wbincomplete = true;
-			if (ckpool.proxy)
+			if (fdcxpool.proxy)
 				LOGWARNING("Unable to rebuild transactions to create workinfo, ignore displayed hashrate");
 		}
 		LOGINFO("Failed to find all txns in rebuild_txns");
@@ -2112,7 +2112,7 @@ static void add_remote_base(sdata_t *sdata, workbase_t *wb)
 static void add_node_base(yyjson_mut_val *val, bool trusted, int64_t client_id)
 {
 	workbase_t *wb = ckzalloc(sizeof(workbase_t));
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	bool new_block = false;
 	char header[272];
 
@@ -2138,7 +2138,7 @@ static void add_node_base(yyjson_mut_val *val, bool trusted, int64_t client_id)
 
 	yyjson_mut_obj_intcpy(&wb->txns, val, "txns");
 	yyjson_mut_obj_strdup(&wb->txn_hashes, val, "txn_hashes");
-	if (!ckpool.proxy) {
+	if (!fdcxpool.proxy) {
 		/* This is a workbase from a trusted remote */
 		yyjson_mut_obj_intcpy(&wb->merkles, val, "merkles");
 		/* merklehash and merklebin are fixed size arrays of 16
@@ -2273,7 +2273,7 @@ static void add_remote_blockdata(yyjson_mut_doc *doc, yyjson_mut_val *val, const
 {
 	char *buf;
 
-	yyjson_mut_obj_add_strcpy(doc, val, "name", ckpool.name);
+	yyjson_mut_obj_add_strcpy(doc, val, "name", fdcxpool.name);
 	yyjson_mut_obj_add_int(doc, val, "cblen", cblen);
 	buf = bin2hex(coinbase, cblen);
 	yyjson_mut_obj_add_strcpy(doc, val, "coinbasehex", buf);
@@ -2584,7 +2584,7 @@ static void submit_node_block(sdata_t *sdata, yyjson_mut_val *val)
 			 "createdate", cdfield,
 			 "createby", "code",
 			 "createcode", __func__,
-			 "createinet", ckpool.serverurl[0]);
+			 "createinet", fdcxpool.serverurl[0]);
 	put_workbase(sdata, wb);
 
 	if (ret)
@@ -2707,13 +2707,13 @@ static void connector_drop_client(const int64_t id)
 
 	LOGDEBUG("Stratifier requesting connector drop client %"PRId64, id);
 	snprintf(buf, 255, "dropclient=%"PRId64, id);
-	send_proc(ckpool.connector, buf);
+	send_proc(fdcxpool.connector, buf);
 }
 
 static void drop_allclients(void)
 {
 	stratum_instance_t *client, *tmp;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	int kills = 0;
 
 #ifdef HAVE_SV2
@@ -3026,7 +3026,7 @@ static void generator_recruit(const int proxyid, const int recruits)
 	sprintf(buf, "recruit=%d:%d", proxyid, recruits);
 	LOGINFO("Stratifer requesting %d more subproxies of proxy %d from generator",
 		recruits, proxyid);
-	send_proc(ckpool.generator,buf);
+	send_proc(fdcxpool.generator,buf);
 }
 
 /* Find how much headroom we have and connect up to that many clients that are
@@ -3191,7 +3191,7 @@ static void dead_proxyid(sdata_t *sdata, const int id, const int subid, const bo
 
 static void update_subscribe(const char *cmd)
 {
-	sdata_t *sdata = ckpool.sdata, *dsdata;
+	sdata_t *sdata = fdcxpool.sdata, *dsdata;
 	int id = 0, subid = 0, userid = 0;
 	proxy_t *proxy, *old = NULL;
 	yyjson_val *val;
@@ -3246,7 +3246,7 @@ static void update_subscribe(const char *cmd)
 	proxy->global = global;
 	proxy->userid = userid;
 	proxy->subscribed = true;
-	proxy->diff = ckpool.startdiff;
+	proxy->diff = fdcxpool.startdiff;
 	memset(proxy->baseurl, 0, 128);
 	memset(proxy->url, 0, 128);
 	memset(proxy->auth, 0, 128);
@@ -3270,8 +3270,8 @@ static void update_subscribe(const char *cmd)
 	 * Must not map nonce2len==8 → en1var=0 (max_clients=1); use classic
 	 * auto-split for ≤8 and en2=8 first only when nonce2len > 8.
 	 */
-	if (ckpool.nonce2length) {
-		int en2 = ckpool.nonce2length;
+	if (fdcxpool.nonce2length) {
+		int en2 = fdcxpool.nonce2length;
 
 		if (en2 > 8)
 			en2 = 8;
@@ -3337,9 +3337,9 @@ static void update_subscribe(const char *cmd)
 		LOGNOTICE("Upstream pool %s %d extranonce2 length %d, max proxy clients %"PRId64,
 			  proxy->url, id, proxy->nonce2len, proxy->max_clients);
 	}
-	if (ckpool.nonce2length && proxy->enonce2varlen != ckpool.nonce2length)
+	if (fdcxpool.nonce2length && proxy->enonce2varlen != fdcxpool.nonce2length)
 		LOGWARNING("Only able to set nonce2len %d of requested %d on proxy %d:%d",
-			   proxy->enonce2varlen, ckpool.nonce2length, id, subid);
+			   proxy->enonce2varlen, fdcxpool.nonce2length, id, subid);
 	yyjson_doc_free(doc);
 
 	/* Set the priority on a new proxy now that we have all the fields
@@ -3417,7 +3417,7 @@ static void check_userproxies(sdata_t *sdata, proxy_t *proxy, const int userid)
 
 static void update_notify(const char *cmd)
 {
-	sdata_t *sdata = ckpool.sdata, *dsdata;
+	sdata_t *sdata = fdcxpool.sdata, *dsdata;
 	bool new_block = false, clean;
 	int i, id = 0, subid = 0;
 	yyjson_mut_val *merkle_arr;
@@ -3558,7 +3558,7 @@ static void stratum_send_diff(sdata_t *sdata, const stratum_instance_t *client);
 
 static void update_diff(const char *cmd)
 {
-	sdata_t *sdata = ckpool.sdata, *dsdata;
+	sdata_t *sdata = fdcxpool.sdata, *dsdata;
 	stratum_instance_t *client, *tmp;
 	double old_diff, diff;
 	int id = 0, subid = 0;
@@ -3634,7 +3634,7 @@ static void generator_drop_proxy(const int64_t id, const int subid)
 	char msg[256];
 
 	sprintf(msg, "dropproxy=%ld:%d", id, subid);
-	send_proc(ckpool.generator,msg);
+	send_proc(fdcxpool.generator,msg);
 }
 #endif
 
@@ -3699,7 +3699,7 @@ static void reap_proxies(sdata_t *sdata)
 	proxy_t *proxy, *proxytmp, *subproxy, *subtmp;
 	int dead = 0;
 
-	if (!ckpool.proxy)
+	if (!fdcxpool.proxy)
 		return;
 
 	mutex_lock(&sdata->proxy_lock);
@@ -3940,7 +3940,7 @@ static stratum_instance_t *__stratum_add_instance(int64_t id, const char *addres
 						  int server)
 {
 	stratum_instance_t *client, *old_client;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	int64_t pass_id;
 
 	client = __recruit_stratum_instance(sdata);
@@ -3953,20 +3953,20 @@ static stratum_instance_t *__stratum_add_instance(int64_t id, const char *addres
 	client->id = id;
 	client->session_id = ++sdata->session_id;
 	snprintf(client->address, sizeof(client->address), "%s", address);
-	/* Sanity check to not overflow lookup in ckpool.serverurl[]. A negative
+	/* Sanity check to not overflow lookup in fdcxpool.serverurl[]. A negative
 	 * index would read before the allocation in the trusted[]/nodeserver[]
 	 * checks as well, so bound both ends. */
-	if (server < 0 || server >= ckpool.serverurls)
+	if (server < 0 || server >= fdcxpool.serverurls)
 		server = 0;
 	client->server = server;
-	client->diff = client->old_diff = ckpool.startdiff;
-	if (ckpool.server_highdiff && ckpool.server_highdiff[server]) {
+	client->diff = client->old_diff = fdcxpool.startdiff;
+	if (fdcxpool.server_highdiff && fdcxpool.server_highdiff[server]) {
 		client->suggest_diff = fdcxpool.highdiff;
 		if (client->suggest_diff > client->diff)
 			client->diff = client->old_diff = client->suggest_diff;
 	}
 	tv_time(&client->ldc);
-	/* Points to ckp sdata in ckpool mode, but is changed later in proxy
+	/* Points to ckp sdata in fdcxpool mode, but is changed later in proxy
 	 * mode . */
 	client->sdata = sdata;
 	if ((pass_id = subclient(id))) {
@@ -4127,7 +4127,7 @@ static bool __subclient_create_ok(sdata_t *sdata, const int64_t id, const char *
 		sref->reason = method ? method : "no method";
 		return false;
 	}
-	if (unlikely(ckpool.maxsubclients && parent->subclients >= ckpool.maxsubclients)) {
+	if (unlikely(fdcxpool.maxsubclients && parent->subclients >= fdcxpool.maxsubclients)) {
 		sref->reason = "maxsubclients reached";
 		goto refused;
 	}
@@ -4166,15 +4166,15 @@ static void connector_test_client(const int64_t id)
 
 	LOGDEBUG("Stratifier requesting connector test client %"PRId64, id);
 	snprintf(buf, 255, "testclient=%"PRId64, id);
-	send_proc(ckpool.connector, buf);
+	send_proc(fdcxpool.connector, buf);
 }
 
 /* For creating a list of sends without locking that can then be concatenated
  * to the stratum_sends list. Minimises locking and avoids taking recursive
- * locks. Sends only to sdata bound clients (everyone in ckpool) */
+ * locks. Sends only to sdata bound clients (everyone in fdcxpool) */
 static void stratum_broadcast(sdata_t *sdata, yyjson_mut_doc *doc, const int msg_type)
 {
-	sdata_t *ckp_sdata = ckpool.sdata;
+	sdata_t *ckp_sdata = fdcxpool.sdata;
 	stratum_instance_t *client, *tmp;
 	ckmsg_t *bulk_send = NULL;
 	yyjson_mut_val *root;
@@ -4185,7 +4185,7 @@ static void stratum_broadcast(sdata_t *sdata, yyjson_mut_doc *doc, const int msg
 		return;
 	}
 
-	if (ckpool.node) {
+	if (fdcxpool.node) {
 		yyjson_mut_doc_free(doc);
 		return;
 	}
@@ -4243,7 +4243,7 @@ static void stratum_add_yysend(sdata_t *sdata, yyjson_mut_doc *doc, const int64_
 	int64_t remote_id;
 	smsg_t *msg;
 
-	if (ckpool.node) {
+	if (fdcxpool.node) {
 		/* Node shouldn't be sending any messages as it only uses the
 		 * stratifier for monitoring activity. */
 		yyjson_mut_doc_free(doc);
@@ -4494,7 +4494,7 @@ static void block_solve(yyjson_mut_doc *doc)
 {
 	yyjson_mut_val *val = yyjson_mut_doc_get_root(doc);
 	char *msg, *workername = NULL, *protocol = NULL;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	char cdfield[64], pbuf[32] = {};
 	double diff = 0;
 	int height = 0;
@@ -4516,7 +4516,7 @@ static void block_solve(yyjson_mut_doc *doc)
 		snprintf(pbuf, sizeof(pbuf), " on %s", protocol);
 
 	if (!workername) {
-		ASPRINTF(&msg, "Block solved by %s!", ckpool.name);
+		ASPRINTF(&msg, "Block solved by %s!", fdcxpool.name);
 		LOGWARNING("Solved and confirmed block!");
 	} else {
 		yyjson_mut_doc *user_val, *worker_val;
@@ -4524,7 +4524,7 @@ static void block_solve(yyjson_mut_doc *doc)
 		user_instance_t *user;
 		char *s;
 
-		ASPRINTF(&msg, "Block %d solved by %s @ %s!", height, workername, ckpool.name);
+		ASPRINTF(&msg, "Block %d solved by %s @ %s!", height, workername, fdcxpool.name);
 		LOGWARNING("Solved and confirmed block %d by %s%s", height, workername, pbuf);
 		user = user_by_workername(sdata, workername);
 		worker = get_worker(sdata, user, workername);
@@ -4613,7 +4613,7 @@ char *stratifier_stats(void *data)
 	yyjson_mut_obj_add_val(doc, root, "remote_workbases", subval);
 
 	ck_rlock(&sdata->instance_lock);
-	if (ckpool.btcsolo) {
+	if (fdcxpool.btcsolo) {
 		user_instance_t *user, *tmpuser;
 		int subobjects;
 
@@ -5288,7 +5288,7 @@ static void get_uptime(sdata_t *sdata, int *sockd)
 
 static void stratum_loop(proc_instance_t *pi)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	unix_msg_t *umsg = NULL;
 	int ret = 0;
 	char *buf;
@@ -5304,15 +5304,15 @@ retry:
 		time_t end_t;
 
 		end_t = time(NULL);
-		if (end_t - sdata->update_time >= ckpool.update_interval) {
+		if (end_t - sdata->update_time >= fdcxpool.update_interval) {
 			sdata->update_time = end_t;
-			if (!ckpool.proxy) {
+			if (!fdcxpool.proxy) {
 				LOGDEBUG("%ds elapsed in strat_loop, updating gbt base",
-					 ckpool.update_interval);
+					 fdcxpool.update_interval);
 				update_base(sdata, GEN_NORMAL);
-			} else if (!ckpool.passthrough) {
+			} else if (!fdcxpool.passthrough) {
 				LOGDEBUG("%ds elapsed in strat_loop, pinging miners",
-					 ckpool.update_interval);
+					 fdcxpool.update_interval);
 				broadcast_ping(sdata);
 			}
 		}
@@ -5446,7 +5446,7 @@ retry:
 	} else if (cmdmatch(buf, "delproxy")) {
 		del_proxy(sdata, buf);
 	} else if (cmdmatch(buf, "loglevel")) {
-		sscanf(buf, "loglevel=%d", &ckpool.loglevel);
+		sscanf(buf, "loglevel=%d", &fdcxpool.loglevel);
 	} else if (cmdmatch(buf, "resetshares")) {
 		reset_bestshares(sdata);
 	} else
@@ -5456,7 +5456,7 @@ retry:
 
 static void *blockupdate(void __maybe_unused *arg)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	char hash[68];
 
 	pthread_detach(pthread_self());
@@ -5478,7 +5478,7 @@ static void *blockupdate(void __maybe_unused *arg)
 				fallthrough;
 			case GETBEST_FAILED:
 			default:
-				cksleep_ms(ckpool.blockpoll);
+				cksleep_ms(fdcxpool.blockpoll);
 		}
 	}
 	return NULL;
@@ -5518,7 +5518,7 @@ static bool new_enonce1(sdata_t *ckp_sdata, sdata_t *sdata, stratum_instance_t *
 	proxy_t *proxy = NULL;
 	uint64_t enonce1;
 
-	if (ckpool.proxy) {
+	if (fdcxpool.proxy) {
 		if (!ckp_sdata->proxy)
 			return false;
 
@@ -5598,7 +5598,7 @@ static sdata_t *select_sdata(sdata_t *ckp_sdata, const int userid)
 {
 	proxy_t *global, *proxy, *tmp, *best = NULL;
 
-	if (!ckpool.proxy || ckpool.passthrough)
+	if (!fdcxpool.proxy || fdcxpool.passthrough)
 		return ckp_sdata;
 
 	/* Proxies are ordered by priority so first available will be the best
@@ -5710,7 +5710,7 @@ static yyjson_mut_doc *yyjson_string(const char *msg)
 static yyjson_mut_doc *parse_subscribe(stratum_instance_t *client, const int64_t client_id,
 				       yyjson_mut_val *params_val)
 {
-	sdata_t *sdata, *ckp_sdata = ckpool.sdata;
+	sdata_t *sdata, *ckp_sdata = fdcxpool.sdata;
 	int session_id = 0, userid = -1;
 	bool old_match = false;
 	yyjson_mut_doc *doc;
@@ -5724,7 +5724,7 @@ static yyjson_mut_doc *parse_subscribe(stratum_instance_t *client, const int64_t
 	}
 
 	sdata = select_sdata(ckp_sdata, 0);
-	if (unlikely(!ckpool.node && (!sdata || !sdata->current_workbase))) {
+	if (unlikely(!fdcxpool.node && (!sdata || !sdata->current_workbase))) {
 		LOGWARNING("Failed to provide subscription due to no %s", sdata ? "current workbase" : "sdata");
 		stratum_send_message(ckp_sdata, client, "Pool Initialising");
 		return yyjson_string("Initialising");
@@ -5748,7 +5748,7 @@ static yyjson_mut_doc *parse_subscribe(stratum_instance_t *client, const int64_t
 			session_id = int_from_sessionid(buf);
 			LOGDEBUG("Found old session id %d", session_id);
 		}
-		if (!ckpool.proxy && session_id && !subclient(client_id)) {
+		if (!fdcxpool.proxy && session_id && !subclient(client_id)) {
 			if ((client->enonce1_64 = disconnected_sessionid_exists(sdata, session_id, client_id))) {
 				sprintf(client->enonce1, "%016lx", client->enonce1_64);
 				old_match = true;
@@ -5766,10 +5766,10 @@ static yyjson_mut_doc *parse_subscribe(stratum_instance_t *client, const int64_t
 		client->messages = true;
 
 	/* We got what we needed */
-	if (ckpool.node)
+	if (fdcxpool.node)
 		return NULL;
 
-	if (ckpool.proxy) {
+	if (fdcxpool.proxy) {
 		/* Use the session_id to tell us which user this was.
 			* If it's not available, see if there's an IP address
 			* which matches a recently disconnected session. */
@@ -5792,7 +5792,7 @@ static yyjson_mut_doc *parse_subscribe(stratum_instance_t *client, const int64_t
 	}
 
 	client->sdata = sdata;
-	if (ckpool.proxy) {
+	if (fdcxpool.proxy) {
 		LOGINFO("Current %d, selecting proxy %d:%d for client %s", ckp_sdata->proxy->id,
 			sdata->subproxy->id, sdata->subproxy->subid, client->identity);
 	}
@@ -5947,7 +5947,7 @@ static void read_userstats(sdata_t *sdata, int tvsec_diff)
 	DIR *d;
 	int fd;
 
-	snprintf(dnam, 255, "%susers", ckpool.logdir);
+	snprintf(dnam, 255, "%susers", fdcxpool.logdir);
 	d = opendir(dnam);
 	if (!d) {
 		LOGNOTICE("No user directory found");
@@ -6109,8 +6109,8 @@ static user_instance_t *__get_create_user(sdata_t *sdata, const char *username,
 	ck_wlock(&sdata->instance_lock);
 	HASH_FIND_STR(sdata->user_instances, username, user);
 	if (unlikely(!user)) {
-		if (unlikely(limited && ckpool.maxusers &&
-			     HASH_COUNT(sdata->user_instances) >= (unsigned int)ckpool.maxusers))
+		if (unlikely(limited && fdcxpool.maxusers &&
+			     HASH_COUNT(sdata->user_instances) >= (unsigned int)fdcxpool.maxusers))
 			full = true;
 		else {
 			user = __create_user(sdata, username);
@@ -6121,7 +6121,7 @@ static user_instance_t *__get_create_user(sdata_t *sdata, const char *username,
 
 	if (unlikely(full)) {
 		LOGWARNING("Refusing to create user %s with maxusers %d reached",
-			   username, ckpool.maxusers);
+			   username, fdcxpool.maxusers);
 	}
 	return user;
 }
@@ -6195,7 +6195,7 @@ static user_instance_t *generate_user(stratum_instance_t *client,
 {
 	char *base_username = strdupa(workername), *username;
 	bool new_user = false, new_worker = false;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	worker_instance_t *worker;
 	user_instance_t *user;
 	int len;
@@ -6222,7 +6222,7 @@ static user_instance_t *generate_user(stratum_instance_t *client,
 	__inc_worker(sdata,user, worker);
 	ck_wunlock(&sdata->instance_lock);
 
-	if (!ckpool.proxy && (new_user || !user->btcaddress)) {
+	if (!fdcxpool.proxy && (new_user || !user->btcaddress)) {
 		/* Is this a btc address based username? */
 		if (generator_checkaddr(username, &user->script, &user->segwit)) {
 			user->btcaddress = true;
@@ -6239,14 +6239,14 @@ static user_instance_t *generate_user(stratum_instance_t *client,
 
 static void check_global_user(user_instance_t *user, stratum_instance_t *client)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	proxy_t *proxy = best_proxy(sdata);
 	int proxyid = proxy->id;
 	char buf[256];
 
 	sprintf(buf, "globaluser=%d:%d:%"PRId64":%s,%s", proxyid, user->id, client->id,
 		user->username, client->password);
-	send_proc(ckpool.generator,buf);
+	send_proc(fdcxpool.generator,buf);
 }
 
 /* Manage the response to auth, client must hold ref */
@@ -6256,11 +6256,11 @@ static void client_auth(stratum_instance_t *client, user_instance_t *user,
 	if (ret) {
 		client->authorised = ret;
 		user->authorised = ret;
-		if (ckpool.proxy) {
+		if (fdcxpool.proxy) {
 			LOGNOTICE("Authorised client %s to proxy %d:%d, worker %s as user %s",
 				  client->identity, client->proxyid, client->subproxyid,
 			          client->workername, user->username);
-			if (ckpool.userproxy)
+			if (fdcxpool.userproxy)
 				check_global_user(user, client);
 		} else {
 			LOGNOTICE("Authorised client %s %s worker %s as user %s",
@@ -6376,16 +6376,16 @@ static bool parse_authorise(stratum_instance_t *client, yyjson_mut_val *params_v
 			goto out;
 		}
 	}
-	if (!ckpool.btcsolo || client->user_instance->btcaddress)
+	if (!fdcxpool.btcsolo || client->user_instance->btcaddress)
 		ret = true;
 
 	/* We do the preauth etc. in remote mode, and leave final auth to
 	 * upstream pool to complete. */
-	if (!ckpool.remote || ckpool.btcsolo)
+	if (!fdcxpool.remote || fdcxpool.btcsolo)
 		client_auth(client, user, ret);
 out:
-	if (ckpool.btcsolo && ret && !client->remote) {
-		sdata_t *sdata = ckpool.sdata;
+	if (fdcxpool.btcsolo && ret && !client->remote) {
+		sdata_t *sdata = fdcxpool.sdata;
 		workbase_t *wb;
 
 		/* To avoid grabbing recursive lock. current_workbase is NULL
@@ -6461,7 +6461,7 @@ static double time_bias(const double tdiff, const double period)
 static void add_submit(stratum_instance_t *client, const double diff, const bool valid,
 		       const bool submit)
 {
-	sdata_t *ckp_sdata = ckpool.sdata, *sdata = client->sdata;
+	sdata_t *ckp_sdata = fdcxpool.sdata, *sdata = client->sdata;
 	worker_instance_t *worker = client->worker_instance;
 	double tdiff, bdiff, dsps, drr, network_diff, bias;
 	user_instance_t *user = client->user_instance;
@@ -6487,7 +6487,7 @@ static void add_submit(stratum_instance_t *client, const double diff, const bool
 
 	ck_rlock(&sdata->workbase_lock);
 	next_blockid = sdata->workbase_id;
-	if (ckpool.proxy)
+	if (fdcxpool.proxy)
 		network_diff = sdata->current_workbase->diff;
 	else
 		network_diff = sdata->current_workbase->network_diff;
@@ -6511,7 +6511,7 @@ static void add_submit(stratum_instance_t *client, const double diff, const bool
 
 	/* Once we've updated user/client statistics in node mode, we can't
 	 * alter diff ourselves. */
-	if (ckpool.node)
+	if (fdcxpool.node)
 		return;
 
 	client->ssdc++;
@@ -6561,14 +6561,14 @@ static void add_submit(stratum_instance_t *client, const double diff, const bool
 	/* Clamp to mindiff ~ network_diff */
 
 	/* Set to higher of pool mindiff and optimal */
-	optimal = MAX(optimal, ckpool.mindiff);
+	optimal = MAX(optimal, fdcxpool.mindiff);
 
 	/* Set to higher of optimal and user chosen diff */
 	optimal = MAX(optimal, mindiff);
 
 	/* Set to lower of optimal and pool maxdiff */
-	if (ckpool.maxdiff)
-		optimal = MIN(optimal, ckpool.maxdiff);
+	if (fdcxpool.maxdiff)
+		optimal = MIN(optimal, fdcxpool.maxdiff);
 
 	/* Set to lower of optimal and network_diff */
 	optimal = MIN(optimal, network_diff);
@@ -6704,7 +6704,7 @@ test_blocksolve(const stratum_instance_t *client, const workbase_t *wb, const uc
 
 	LOGWARNING("Possible %sblock solve diff %lf !", stale ? "stale share " : "", diff);
 	/* Can't submit a block in proxy mode without the transactions */
-	if (!ckpool.node && wb->proxy)
+	if (!fdcxpool.node && wb->proxy)
 		return;
 
 	ts_realtime(&ts_now);
@@ -6735,7 +6735,7 @@ test_blocksolve(const stratum_instance_t *client, const workbase_t *wb, const uc
 	/* Which stratum the solving miner was speaking. Travels with the block
 	 * data so a trusted remote's solve is attributed the same way. */
 	yyjson_mut_obj_add_strcpy(doc, val, "protocol", client->sv2 ? "SV2" : "SV1");
-	if (ckpool.remote)
+	if (fdcxpool.remote)
 		yyjson_mut_obj_add_int(doc, val, "clientid", client->virtualid);
 	else
 		yyjson_mut_obj_add_int(doc, val, "clientid", client->id);
@@ -6749,9 +6749,9 @@ test_blocksolve(const stratum_instance_t *client, const workbase_t *wb, const uc
 	yyjson_mut_obj_add_strcpy(doc, val, "createdate", cdfield);
 	yyjson_mut_obj_add_strcpy(doc, val, "createby", "code");
 	yyjson_mut_obj_add_strcpy(doc, val, "createcode", __func__);
-	yyjson_mut_obj_add_strcpy(doc, val, "createinet", ckpool.serverurl[client->server]);
+	yyjson_mut_obj_add_strcpy(doc, val, "createinet", fdcxpool.serverurl[client->server]);
 
-	if (ckpool.remote) {
+	if (fdcxpool.remote) {
 		add_remote_blockdata(doc, val, cblen, coinbase, data);
 		upstream_yydoc_msgtype(doc, SM_BLOCK);
 	} else {
@@ -6780,7 +6780,7 @@ static inline uchar *__user_coinb2(const stratum_instance_t *client, const workb
 	struct userwb *userwb;
 	int64_t id;
 
-	if (!ckpool.btcsolo)
+	if (!fdcxpool.btcsolo)
 		goto out_nouserwb;
 
 	id = wb->id;
@@ -6904,7 +6904,7 @@ static int64_t sane_diff_int64(const double diff)
 
 bool stratifier_sv2_snapshot_work(struct sv2_work_snap *out, int64_t instance_id)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	workbase_t *wb = NULL;
 	stratum_instance_t *client = NULL;
 	bool ok = false;
@@ -6936,7 +6936,7 @@ bool stratifier_sv2_snapshot_work(struct sv2_work_snap *out, int64_t instance_id
 		out->nbits = be32toh(nbits_be);
 	}
 	/*
-	 * wb->headerbin is ckpool "midstate" layout (same as used before
+	 * wb->headerbin is fdcxpool "midstate" layout (same as used before
 	 * flip_80 in share hashing), not Bitcoin wire order.
 	 * SV2 U256 prev_hash must match rust-bitcoin BlockHash / consensus
 	 * header field bytes = flip_32 of the midstate prevhash region.
@@ -6958,7 +6958,7 @@ bool stratifier_sv2_snapshot_work(struct sv2_work_snap *out, int64_t instance_id
 	if (client) {
 		ck_wlock(&sdata->instance_lock);
 		/* Ensure solo per-user coinb2 exists for this workbase */
-		if (ckpool.btcsolo && client->user_instance &&
+		if (fdcxpool.btcsolo && client->user_instance &&
 		    client->user_instance->btcaddress)
 			__generate_userwb(sdata, wb, client->user_instance);
 		coinb2bin = __user_coinb2(client, wb, &cb2len);
@@ -6990,7 +6990,7 @@ out_client:
  * matching __fill_enonce1data. */
 bool stratifier_sv2_alloc_enonce1(uint8_t *out, int len)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	uint64_t enonce1, enonce1_le;
 
 	if (!out || !sdata || len < 2 || len > 8)
@@ -7010,7 +7010,7 @@ bool stratifier_sv2_open_session(int64_t connector_id, uint32_t channel_id,
 				 int server, const uint8_t *enonce1, int enonce1_len,
 				 double diff, int64_t *out_instance_id)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	stratum_instance_t *client;
 	user_instance_t *user;
 	int64_t id;
@@ -7036,7 +7036,7 @@ bool stratifier_sv2_open_session(int64_t connector_id, uint32_t channel_id,
 	 * than the integer share threshold. */
 	client->diff = client->old_diff = sane_diff_int64(diff);
 	if (client->diff < 1)
-		client->diff = client->old_diff = ckpool.startdiff;
+		client->diff = client->old_diff = fdcxpool.startdiff;
 	memcpy(client->enonce1bin, enonce1, enonce1_len);
 	__bin2hex(client->enonce1, client->enonce1bin, enonce1_len);
 	if (enonce1_len <= 8)
@@ -7056,7 +7056,7 @@ bool stratifier_sv2_open_session(int64_t connector_id, uint32_t channel_id,
 	client->password = strdup("x");
 	client->start_time = time(NULL);
 
-	if (ckpool.btcsolo && !user->btcaddress) {
+	if (fdcxpool.btcsolo && !user->btcaddress) {
 		LOGNOTICE("SV2 solo reject invalid address user %s", user_identity);
 		client->dropped = true;
 		dec_instance_ref(sdata, client);
@@ -7066,7 +7066,7 @@ bool stratifier_sv2_open_session(int64_t connector_id, uint32_t channel_id,
 	client_auth(client, user, true);
 	ret = client->authorised;
 
-	if (ret && ckpool.btcsolo) {
+	if (ret && fdcxpool.btcsolo) {
 		workbase_t *wb;
 
 		ck_wlock(&sdata->workbase_lock);
@@ -7092,7 +7092,7 @@ bool stratifier_sv2_open_session(int64_t connector_id, uint32_t channel_id,
 
 void stratifier_sv2_close_session(int64_t instance_id)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	stratum_instance_t *client;
 
 	if (!sdata || !instance_id)
@@ -7107,7 +7107,7 @@ void stratifier_sv2_close_session(int64_t instance_id)
 
 void stratifier_sv2_set_diff(int64_t instance_id, double diff)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	stratum_instance_t *client;
 	int64_t d;
 
@@ -7136,7 +7136,7 @@ void stratifier_sv2_set_diff(int64_t instance_id, double diff)
 bool stratifier_sv2_tip_for_jd(uint32_t *version_out, uint32_t *ntime_out,
 			       uint32_t *nbits_out, uint8_t prevhash_header[32])
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	workbase_t *wb;
 	uint8_t wire[80];
 	uint32_t *w32;
@@ -7150,7 +7150,7 @@ bool stratifier_sv2_tip_for_jd(uint32_t *version_out, uint32_t *ntime_out,
 		return false;
 	}
 	/*
-	 * wb->headerbin is ckpool midstate layout (pre flip_80). checkBlock
+	 * wb->headerbin is fdcxpool midstate layout (pre flip_80). checkBlock
 	 * needs Bitcoin wire header fields. flip_80 the tip header once and
 	 * extract version / prevhash / ntime / nbits — same transform used
 	 * before share hashing. A naïve reverse of wb->prevhash left RPC
@@ -7174,7 +7174,7 @@ bool stratifier_sv2_merkle_root(int64_t instance_id, uint8_t merkle_root_le[32],
 	struct sv2_work_snap snap;
 	unsigned char merkle_root[32], merkle_sha[64], *coinbase;
 	stratum_instance_t *client;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	int cblen, i, en1len;
 	uint32_t *data32, *swap32;
 
@@ -7232,7 +7232,7 @@ bool stratifier_sv2_submit_share(int64_t instance_id, int64_t workbase_id,
 				 const char *nonce2hex_in,
 				 char *errbuf, size_t errbufsz, double *sdiff_out)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	stratum_instance_t *client;
 	workbase_t *wb;
 	char nonce2hex[64], noncehex[16];
@@ -7355,7 +7355,7 @@ bool stratifier_sv2_submit_share(int64_t instance_id, int64_t workbase_id,
 /* Height of the block currently being mined, 0 if we have no workbase yet. */
 int stratifier_sv2_tip_height(void)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	int height = 0;
 
 	if (!sdata)
@@ -7369,7 +7369,7 @@ int stratifier_sv2_tip_height(void)
 
 double stratifier_sv2_network_diff(void)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	double nd = 0;
 
 	if (!sdata)
@@ -7386,7 +7386,7 @@ bool stratifier_sv2_account_share(int64_t instance_id, int64_t workbase_id,
 				  char *errbuf, size_t errbufsz,
 				  bool *network_diff_met)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	stratum_instance_t *client;
 	double diff, network_diff = 0;
 	bool result = false, submit = false;
@@ -7456,7 +7456,7 @@ bool stratifier_sv2_account_share(int64_t instance_id, int64_t workbase_id,
 bool stratifier_sv2_submit_block_bin(const unsigned char *block, size_t block_len,
 				     int64_t instance_id, const char *workername_opt)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	stratum_instance_t *client = NULL;
 	char *hex;
 	bool ret = false;
@@ -7696,7 +7696,7 @@ static bool parse_submit(stratum_instance_t *client, yyjson_mut_val *params_val,
 	if (version_mask && strlen(version_mask) && validhex(version_mask)) {
 		sscanf(version_mask, "%x", &version_mask32);
 		// check version mask
-		if (version_mask32 && ((~ckpool.version_mask) & version_mask32) != 0) {
+		if (version_mask32 && ((~fdcxpool.version_mask) & version_mask32) != 0) {
 			// means client changed some bits which server doesn't allow to change
 			err = SE_INVALID_VERSION_MASK;
 			goto out;
@@ -7850,7 +7850,7 @@ out_nowb:
 
 	doc = yyjson_mut_pack("{sIsIsssssssssfsfsssbsssissssssssssssssss}",
 		"workinfoid", id,
-		"clientid", ckpool.remote ? client->virtualid : client->id,
+		"clientid", fdcxpool.remote ? client->virtualid : client->id,
 		"enonce1", client->enonce1,
 		"nonce2", nonce2,
 		"nonce", nonce,
@@ -7864,13 +7864,13 @@ out_nowb:
 		"createdate", cdfield,
 		"createby", "code",
 		"createcode", __func__,
-		"createinet", ckpool.serverurl[client->server],
+		"createinet", fdcxpool.serverurl[client->server],
 		"workername", client->workername,
 		"username", user->username,
 		"address", client->address,
 		"agent", client->useragent);
 
-	if (ckpool.logshares) {
+	if (fdcxpool.logshares) {
 		fp = fopen(fname, "ae");
 		if (likely(fp)) {
 			yyjson_mut_write_file(fname, doc, YYJSON_WRITE_NEWLINE_AT_END, NULL, NULL);
@@ -7880,7 +7880,7 @@ out_nowb:
 		} else
 			LOGERR("Failed to fopen %s", fname);
 	}
-	if (ckpool.remote)
+	if (fdcxpool.remote)
 		upstream_yydoc_msgtype(doc, SM_SHARE);
 	yyjson_mut_doc_free(doc);
 out:
@@ -7890,7 +7890,7 @@ out:
 			client->first_invalid = now_t;
 		else if (client->first_invalid && client->first_invalid < now_t - 180 && client->reject < 3) {
 			LOGNOTICE("Client %s rejecting for 180s, disconnecting", client->identity);
-			if (ckpool.node)
+			if (fdcxpool.node)
 				connector_drop_client(client->id);
 			else
 				stratum_send_message(sdata, client, "Disconnecting for continuous invalid shares");
@@ -7961,7 +7961,7 @@ static void stratum_send_update(sdata_t *sdata, const int64_t client_id, const b
 	yyjson_mut_doc *doc;
 
 	if (unlikely(!sdata->current_workbase)) {
-		if (!ckpool.proxy)
+		if (!fdcxpool.proxy)
 			LOGWARNING("No current workbase to send stratum update");
 		else
 			LOGDEBUG("No current workbase to send stratum update for client %"PRId64, client_id);
@@ -8061,7 +8061,7 @@ static void update_client(const stratum_instance_t *client, const int64_t client
 {
 	sdata_t *sdata = client->sdata;
 
-	if (!ckpool.btcsolo)
+	if (!fdcxpool.btcsolo)
 		stratum_send_update(sdata, client_id, true);
 	stratum_send_diff(sdata, client);
 }
@@ -8108,8 +8108,8 @@ static void suggest_diff(stratum_instance_t *client, const char *method,
 		return;
 	}
 	/* Clamp suggest diff to global pool mindiff */
-	if (sdiff < ckpool.mindiff)
-		sdiff = ckpool.mindiff;
+	if (sdiff < fdcxpool.mindiff)
+		sdiff = fdcxpool.mindiff;
 	if (sdiff == client->suggest_diff)
 		return;
 	client->suggest_diff = sdiff;
@@ -8118,7 +8118,7 @@ static void suggest_diff(stratum_instance_t *client, const char *method,
 	client->diff_change_job_id = client->sdata->workbase_id;
 	client->old_diff = client->diff;
 	client->diff = sdiff;
-	stratum_send_diff(ckpool.sdata, client);
+	stratum_send_diff(fdcxpool.sdata, client);
 }
 
 /* Send diff first when sending the first stratum template after subscribing */
@@ -8127,7 +8127,7 @@ static void init_client(const stratum_instance_t *client, const int64_t client_i
 	sdata_t *sdata = client->sdata;
 
 	stratum_send_diff(sdata, client);
-	if (!ckpool.btcsolo)
+	if (!fdcxpool.btcsolo)
 		stratum_send_update(sdata, client_id, true);
 }
 
@@ -8192,7 +8192,7 @@ static void add_mining_node(sdata_t *sdata, stratum_instance_t *client)
 	ck_wunlock(&sdata->instance_lock);
 
 	LOGWARNING("Added client %s %s as mining node on server %d:%s", client->identity,
-		   client->address, client->server, ckpool.serverurl[client->server]);
+		   client->address, client->server, fdcxpool.serverurl[client->server]);
 
 	create_pthread(&pth, setup_node, client);
 }
@@ -8269,13 +8269,13 @@ static void parse_method(sdata_t *sdata, stratum_instance_t *client,
 
 		/* Add this client as a trusted remote node in the connector and
 		 * drop the client in the stratifier */
-		if (!ckpool.trusted[client->server] || ckpool.proxy) {
+		if (!fdcxpool.trusted[client->server] || fdcxpool.proxy) {
 			LOGNOTICE("Dropping client %s %s trying to authorise as remote node on non trusted server %d",
 				  client->identity, client->address, client->server);
 			connector_drop_client(client_id);
 		} else {
 			snprintf(buf, 255, "remote=%"PRId64, client_id);
-			send_proc(ckpool.connector, buf);
+			send_proc(fdcxpool.connector, buf);
 			add_remote_server(sdata, client);
 		}
 		sprintf(client->identity, "remote:%"PRId64, client_id);
@@ -8287,14 +8287,14 @@ static void parse_method(sdata_t *sdata, stratum_instance_t *client,
 
 		/* Add this client as a passthrough in the connector and
 		 * add it to the list of mining nodes in the stratifier */
-		if (!ckpool.nodeserver[client->server] || ckpool.proxy) {
+		if (!fdcxpool.nodeserver[client->server] || fdcxpool.proxy) {
 			LOGNOTICE("Dropping client %s %s trying to authorise as node on non node server %d",
 				  client->identity, client->address, client->server);
 			connector_drop_client(client_id);
 			drop_client(sdata, client_id);
 		} else {
 			snprintf(buf, 255, "passthrough=%"PRId64, client_id);
-			send_proc(ckpool.connector, buf);
+			send_proc(fdcxpool.connector, buf);
 			add_mining_node(sdata, client);
 			sprintf(client->identity, "node:%"PRId64, client_id);
 		}
@@ -8304,7 +8304,7 @@ static void parse_method(sdata_t *sdata, stratum_instance_t *client,
 	if (unlikely(cmdmatch(method, "mining.passthrough"))) {
 		char buf[256];
 
-		if (!ckpool.passthroughserver[client->server] || ckpool.proxy || ckpool.node) {
+		if (!fdcxpool.passthroughserver[client->server] || fdcxpool.proxy || fdcxpool.node) {
 			LOGNOTICE("Dropping client %s %s trying to connect as passthrough on non passthrough server %d",
 				  client->identity, client->address, client->server);
 			connector_drop_client(client_id);
@@ -8316,7 +8316,7 @@ static void parse_method(sdata_t *sdata, stratum_instance_t *client,
 			LOGNOTICE("Adding passthrough client %s %s", client->identity, client->address);
 			client->passthrough = true;
 			snprintf(buf, 255, "passthrough=%"PRId64, client_id);
-			send_proc(ckpool.connector, buf);
+			send_proc(fdcxpool.connector, buf);
 			sprintf(client->identity, "passthrough:%"PRId64, client_id);
 		}
 		return;
@@ -8345,7 +8345,7 @@ static void parse_method(sdata_t *sdata, stratum_instance_t *client,
 
 		LOGINFO("Mining configure requested from %s %s", client->identity,
 			client->address);
-		sprintf(version_str, "%08x", ckpool.version_mask);
+		sprintf(version_str, "%08x", fdcxpool.version_mask);
 
 		doc = yyjson_mut_doc_new(&ckyyalc);
 		root = yyjson_mut_pack_val(doc, "{s{sbss}sosn}",
@@ -8508,7 +8508,7 @@ out:
 static user_instance_t *generate_remote_user(const char *workername)
 {
 	char *base_username = strdupa(workername), *username;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	bool new_user = false;
 	user_instance_t *user;
 	int len;
@@ -8533,7 +8533,7 @@ static user_instance_t *generate_remote_user(const char *workername)
 
 	user = get_create_user(sdata, username, &new_user);
 
-	if (!ckpool.proxy && (new_user || !user->btcaddress)) {
+	if (!fdcxpool.proxy && (new_user || !user->btcaddress)) {
 		/* Is this a btc address based username? */
 		if (generator_checkaddr(username, &user->script, &user->segwit)) {
 			user->btcaddress = true;
@@ -8635,7 +8635,7 @@ static void send_auth_success(sdata_t *sdata, stratum_instance_t *client)
 {
 	char *buf;
 
-	ASPRINTF(&buf, "Authorised, welcome to %s %s!", ckpool.name,
+	ASPRINTF(&buf, "Authorised, welcome to %s %s!", fdcxpool.name,
 		 client->user_instance->username);
 	stratum_send_message(sdata, client, buf);
 	free(buf);
@@ -8674,7 +8674,7 @@ static stratum_instance_t *ref_instance_by_virtualid(sdata_t *sdata, int64_t *cl
 void parse_upstream_auth(yyjson_mut_val *val)
 {
 	yyjson_mut_val *id_val = NULL, *err_val = NULL;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	stratum_instance_t *client;
 	bool ret, warn = false;
 	int64_t client_id;
@@ -8730,7 +8730,7 @@ static void parse_remote_auth(sdata_t *sdata, yyjson_mut_val *val, stratum_insta
 	json_params_t *jp;
 	int64_t client_id;
 
-	if (ckpool.btcsolo) {
+	if (fdcxpool.btcsolo) {
 		LOGWARNING("Got remote auth request in btcsolo mode, ignoring!");
 		return;
 	}
@@ -8886,7 +8886,7 @@ out_add:
 	res = yyjson_mut_doc_new(&ckyyalc);
 	yyjson_mut_doc_set_root(res, yyjson_mut_val_mut_copy(res, val));
 	remap_workinfo_id(sdata, res, yyjson_mut_doc_get_root(res), client_id);
-	if (!ckpool.remote)
+	if (!fdcxpool.remote)
 		downstream_yydoc(sdata, res, client_id, SSEND_PREPEND);
 
 	yyjson_mut_doc_free(res);
@@ -8895,7 +8895,7 @@ out_add:
 void parse_upstream_block(yyjson_mut_doc *doc, yyjson_mut_val *val)
 {
 	char *buf;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 
 	buf = yyjson_mut_val_write(val, 0, NULL);
 	parse_remote_block(sdata, doc, val, buf, 0);
@@ -8946,7 +8946,7 @@ static void add_node_txns(sdata_t *sdata, yyjson_mut_val *val)
 
 void parse_remote_txns(yyjson_mut_val *val)
 {
-	add_node_txns(ckpool.sdata, val);
+	add_node_txns(fdcxpool.sdata, val);
 }
 
 static yyjson_mut_val *get_hash_transactions(sdata_t *sdata, yyjson_mut_doc *doc,
@@ -9016,7 +9016,7 @@ static void parse_remote_reqtxns(sdata_t *sdata, yyjson_mut_val *val, const int6
 
 void parse_upstream_reqtxns(yyjson_mut_val *val)
 {
-	yyjson_mut_doc *ret = get_reqtxns(ckpool.sdata, val, false);
+	yyjson_mut_doc *ret = get_reqtxns(fdcxpool.sdata, val, false);
 
 	if (!ret)
 		return;
@@ -9066,7 +9066,7 @@ static void node_client_msg(yyjson_mut_val *val, stratum_instance_t *client)
 {
 	yyjson_mut_val *params, *method, *res_val, *id_val;
 	int msg_type = node_msg_type(val);
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	yyjson_mut_doc *tmpdoc;
 	json_params_t *jp;
 	char *buf = NULL;
@@ -9200,7 +9200,7 @@ static void parse_instance_msg(sdata_t *sdata, smsg_t *msg, stratum_instance_t *
 	/* At startup we block until there's a current workbase otherwise we
 	 * will reject miners with the initialising message. A slightly delayed
 	 * response to subscribe is better tolerated. */
-	while (unlikely(!ckpool.proxy && !sdata->current_workbase)) {
+	while (unlikely(!fdcxpool.proxy && !sdata->current_workbase)) {
 		cksleep_ms(100);
 		if (!(++delays % 50))
 			LOGWARNING("%d Second delay waiting for fdcxd at startup", delays / 10);
@@ -9215,7 +9215,7 @@ static void srecv_process(smsg_t *msg)
 	char address[INET6_ADDRSTRLEN], *buf = NULL;
 	subclient_refusal_t sref = {};
 	yyjson_mut_val *root, *val;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	stratum_instance_t *client;
 	yyjson_mut_doc *doc;
 	const char *method;
@@ -9240,7 +9240,7 @@ static void srecv_process(smsg_t *msg)
 
 	val = yyjson_mut_obj_get(root, "client_id");
 	if (unlikely(!val)) {
-		if (ckpool.node)
+		if (fdcxpool.node)
 			parse_node_msg(sdata, root);
 		else {
 			buf = yyjson_mut_write(doc, 0, NULL);
@@ -9297,7 +9297,7 @@ static void srecv_process(smsg_t *msg)
 		goto out;
 	}
 	server = yyjson_mut_get_sint(val);
-	if (unlikely(server < 0 || server >= ckpool.serverurls)) {
+	if (unlikely(server < 0 || server >= fdcxpool.serverurls)) {
 		LOGWARNING("Out of range server %d for client %"PRId64" in connector json smsg",
 			   server, msg->client_id);
 		connector_drop_client(msg->client_id);
@@ -9355,7 +9355,7 @@ static void srecv_process(smsg_t *msg)
 
 	if (client->trusted)
 		parse_trusted_msg(sdata, doc, root, client);
-	else if (ckpool.node)
+	else if (fdcxpool.node)
 		node_client_msg(root, client);
 	else
 		parse_instance_msg(sdata, msg, client);
@@ -9374,7 +9374,7 @@ void _stratifier_add_yyrecv(yyjson_mut_doc *doc, const char *file, const char *f
 		LOGWARNING("_stratifier_add_yyrecv received NULL doc from %s %s:%d", file, func, line);
 		return;
 	}
-	sdata = ckpool.sdata;
+	sdata = fdcxpool.sdata;
 	msg = ckzalloc(sizeof(smsg_t));
 	msg->doc = doc;
 	ckmsgq_add(sdata->srecvs, msg);
@@ -9411,7 +9411,7 @@ static void discard_json_params(json_params_t *jp)
 /* Enqueue SV1 (json_params) or SV2 share job onto sshareq. */
 bool stratifier_queue_share_work(bool is_sv2, void *payload)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	struct shareq_item *si;
 
 	if (!sdata || !sdata->sshareq || !payload)
@@ -9430,7 +9430,7 @@ static void sshare_process_sv1(json_params_t *jp)
 {
 	enum share_err err_code = SE_NONE;
 	stratum_instance_t *client;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	yyjson_mut_val *root;
 	yyjson_mut_doc *doc;
 	int64_t client_id;
@@ -9531,7 +9531,7 @@ static void sauth_process(json_params_t *jp)
 {
 	yyjson_mut_doc *err_doc = NULL;
 	yyjson_mut_val *err_val;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	stratum_instance_t *client;
 	int64_t mindiff, client_id;
 	bool ret;
@@ -9548,7 +9548,7 @@ static void sauth_process(json_params_t *jp)
 	if (ret) {
 		/* So far okay in remote mode, remainder to be done by upstream
 		 * pool */
-		if (ckpool.remote && !ckpool.btcsolo) {
+		if (fdcxpool.remote && !fdcxpool.btcsolo) {
 			upstream_auth(client, jp);
 			goto out;
 		}
@@ -9579,7 +9579,7 @@ static void sauth_process(json_params_t *jp)
 	else
 		mindiff = client->worker_instance->mindiff;
 	if (mindiff) {
-		mindiff = MAX(ckpool.mindiff, mindiff);
+		mindiff = MAX(fdcxpool.mindiff, mindiff);
 		if (mindiff != client->diff) {
 			client->diff = mindiff;
 			stratum_send_diff(sdata, client);
@@ -9628,7 +9628,7 @@ static void send_transactions(json_params_t *jp)
 	stratum_instance_t *client = NULL;
 	yyjson_mut_val *root;
 	yyjson_mut_doc *doc;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	int64_t job_id = 0;
 	char *hashes;
 	time_t now_t;
@@ -9679,7 +9679,7 @@ static void send_transactions(json_params_t *jp)
 	}
 
 	now_t = time(NULL);
-	if (now_t - client->last_txns < ckpool.update_interval) {
+	if (now_t - client->last_txns < fdcxpool.update_interval) {
 		LOGNOTICE("Rate limiting get_txnhashes on client %"PRId64"!", jp->client_id);
 			root = yyjson_mut_pack_val(doc, "{ssso}",
 			      "error", "Ratelimit",
@@ -9795,7 +9795,7 @@ static void lazy_drop_client(stratum_instance_t *client)
 
 static void *statsupdate(void __maybe_unused *arg)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	pool_stats_t *stats = &sdata->stats;
 
 	pthread_detach(pthread_self());
@@ -9867,9 +9867,9 @@ static void *statsupdate(void __maybe_unused *arg)
 					/* No shares for over a minute, decay to 0 */
 					decay_client(client, 0, &now);
 					idle_workers++;
-					if (ckpool.dropidle && per_tdiff > ckpool.dropidle) {
+					if (fdcxpool.dropidle && per_tdiff > fdcxpool.dropidle) {
 						/* Drop clients idle for longer than
-						 * ckpool.dropidle in seconds if set */
+						 * fdcxpool.dropidle in seconds if set */
 						LOGINFO("Dropping client %"PRId64" due to being idle", client->id);
 						lazy_drop_client(client);
 					} else if (per_tdiff > 600) {
@@ -10009,11 +10009,11 @@ static void *statsupdate(void __maybe_unused *arg)
 				yyjson_mut_arr_append(workers_arr, wval);
 			}
 
-			ASPRINTF(&fname, "%s/users/%s", ckpool.logdir, user->username);
+			ASPRINTF(&fname, "%s/users/%s", fdcxpool.logdir, user->username);
 			s = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY | YYJSON_WRITE_NEWLINE_AT_END, NULL);
 			add_log_entry(&log_entries, &fname, &s);
 			yyjson_mut_doc_free(doc);
-			if (ckpool.remote)
+			if (fdcxpool.remote)
 				upstream_workers(user);
 		}
 
@@ -10049,7 +10049,7 @@ static void *statsupdate(void __maybe_unused *arg)
 		ghs10080 = stats->dsps10080 * nonces;
 		suffix_string(ghs10080, suffix10080, 16, 0);
 
-		ASPRINTF(&fname, "%s/pool/pool.status", ckpool.logdir);
+		ASPRINTF(&fname, "%s/pool/pool.status", fdcxpool.logdir);
 		fp = fopen(fname, "we");
 		if (unlikely(!fp)) {
 			LOGERR("Failed to fopen %s", fname);
@@ -10086,7 +10086,7 @@ static void *statsupdate(void __maybe_unused *arg)
 		dealloc(s);
 
 		/* Round to 4 significant digits. A zero network_diff would be a
-		 * fatal divide by zero as ckpool unmasks FE_DIVBYZERO; leave
+		 * fatal divide by zero as fdcxpool unmasks FE_DIVBYZERO; leave
 		 * percent at 0 until the first workbase sets a real value. */
 		if (likely(stats->network_diff > 0))
 			percent = round(stats->accounted_diff_shares * 10000 /
@@ -10129,7 +10129,7 @@ static void *statsupdate(void __maybe_unused *arg)
 		fclose(fp);
 
 out_status:
-		if (ckpool.proxy && sdata->proxy) {
+		if (fdcxpool.proxy && sdata->proxy) {
 			proxy_t *proxy, *proxytmp, *subproxy, *subtmp;
 
 			mutex_lock(&sdata->proxy_lock);
@@ -10233,7 +10233,7 @@ out_status:
 static void read_poolstats(int *tvsec_diff)
 {
 	char *s = alloca(4096), *pstats, *dsps, *sps;
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	pool_stats_t *stats = &sdata->stats;
 	yyjson_val *val;
 	yyjson_doc *doc;
@@ -10241,7 +10241,7 @@ static void read_poolstats(int *tvsec_diff)
 	FILE *fp;
 	int ret;
 
-	snprintf(s, 4095, "%s/pool/pool.status", ckpool.logdir);
+	snprintf(s, 4095, "%s/pool/pool.status", fdcxpool.logdir);
 	fp = fopen(s, "re");
 	if (!fp) {
 		LOGINFO("Pool does not have a logfile to read");
@@ -10330,10 +10330,10 @@ static char *status_chars = "|/-\\";
 
 void *throbber(void __maybe_unused *arg)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	int counter = 0;
 
-	if (ckpool.quiet)
+	if (fdcxpool.quiet)
 		goto out;
 
 	rename_proc("throbber");
@@ -10345,7 +10345,7 @@ void *throbber(void __maybe_unused *arg)
 		char stamp[128], hashrate[16], ch;
 
 		sleep(1);
-		if (ckpool.quiet)
+		if (fdcxpool.quiet)
 			continue;
 		sdiff = sdata->stats.accounted_diff_shares;
 		stats = &sdata->stats;
@@ -10355,7 +10355,7 @@ void *throbber(void __maybe_unused *arg)
 		/* Read the workbase once: unlocked here as being transiently
 		 * wrong is harmless, but testing and dereferencing separately
 		 * is not. A zero network_diff would be a fatal divide by zero
-		 * as ckpool unmasks FE_DIVBYZERO. */
+		 * as fdcxpool unmasks FE_DIVBYZERO. */
 		wb = sdata->current_workbase;
 		if (likely(wb && wb->network_diff)) {
 			double bdiff = sdiff / wb->network_diff * 100;
@@ -10377,7 +10377,7 @@ out:
 static void *zmqnotify(void __maybe_unused *arg)
 {
 #ifdef HAVE_ZMQ_H
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	void *context, *notify;
 	int rc;
 
@@ -10390,10 +10390,10 @@ static void *zmqnotify(void __maybe_unused *arg)
 	rc = zmq_setsockopt(notify, ZMQ_SUBSCRIBE, "hashblock", 0);
 	if (rc < 0)
 		quit(1, "zmq_setsockopt failed with errno %d", errno);
-	rc = zmq_connect(notify, ckpool.zmqblock);
+	rc = zmq_connect(notify, fdcxpool.zmqblock);
 	if (rc < 0)
 		quit(1, "zmq_connect failed with errno %d", errno);
-	LOGNOTICE("ZMQ connected to %s", ckpool.zmqblock);
+	LOGNOTICE("ZMQ connected to %s", fdcxpool.zmqblock);
 
 	while (42) {
 		zmq_msg_t message;
@@ -10450,7 +10450,7 @@ static void *zmqnotify(void __maybe_unused *arg)
  * if bitcoind restarts. The blockupdate poll thread remains as a backstop. */
 static void *ipcnotify(void __maybe_unused *arg)
 {
-	sdata_t *sdata = ckpool.sdata;
+	sdata_t *sdata = fdcxpool.sdata;
 	mining_ipc_ctx *ctx;
 	mining_tip tip = {};
 	bool healthy = true;
@@ -10460,27 +10460,27 @@ static void *ipcnotify(void __maybe_unused *arg)
 
 	/* Connect on this thread, retrying until bitcoind is reachable or a
 	 * shutdown is requested. */
-	while (!(ctx = mining_ipc_connect(ckpool.ipcmining))) {
-		if (ckpool.shutdown)
+	while (!(ctx = mining_ipc_connect(fdcxpool.ipcmining))) {
+		if (fdcxpool.shutdown)
 			return NULL;
 		LOGWARNING("Failed to connect to mining IPC %s, retrying in 5s",
-			   ckpool.ipcmining);
+			   fdcxpool.ipcmining);
 		sleep(5);
 	}
-	ckpool.btc_mining_ctx = ctx;
-	LOGWARNING("Connected to fdcxd mining IPC %s", ckpool.ipcmining);
+	fdcxpool.btc_mining_ctx = ctx;
+	LOGWARNING("Connected to fdcxd mining IPC %s", fdcxpool.ipcmining);
 
 	/* Establish the initial tip, retrying while mining is not yet ready
 	 * (e.g. the node is still completing initial block download). */
 	while (mining_ipc_get_tip(ctx, &tip)) {
-		if (ckpool.shutdown)
+		if (fdcxpool.shutdown)
 			goto out;
 		mining_ipc_try_obtain_mining(ctx);
 		cksleep_ms(1000);
 	}
 	LOGNOTICE("IPC initial tip %s height %d", tip.hash, tip.height);
 
-	while (!ckpool.shutdown) {
+	while (!fdcxpool.shutdown) {
 		mining_tip new_tip = {};
 		/* Wait for a tip change. A new block returns immediately; the
 		 * timeout (in seconds) only bounds how often we wake to notice a
@@ -10506,7 +10506,7 @@ static void *ipcnotify(void __maybe_unused *arg)
 		if (mining_ipc_try_obtain_mining(ctx)) {
 			if (healthy) {
 				LOGWARNING("Lost connection to mining IPC %s, reconnecting",
-					   ckpool.ipcmining);
+					   fdcxpool.ipcmining);
 				healthy = false;
 			}
 			cksleep_ms(1000);
@@ -10519,7 +10519,7 @@ static void *ipcnotify(void __maybe_unused *arg)
 			if (!mining_ipc_get_tip(ctx, &tip))
 				update_base(sdata, GEN_PRIORITY);
 			LOGWARNING("Reconnected to mining IPC %s tip %s height %d",
-				  ckpool.ipcmining, tip.hash, tip.height);
+				  fdcxpool.ipcmining, tip.hash, tip.height);
 		}
 	}
 out:
@@ -10529,13 +10529,13 @@ out:
 	 * abruptly closed by process exit. Clearing btc_mining_ctx signals the
 	 * main thread that teardown is complete. */
 	LOGNOTICE("Disconnecting mining IPC on shutdown");
-	ckpool.btc_mining_ctx = NULL;
+	fdcxpool.btc_mining_ctx = NULL;
 	mining_ipc_disconnect(ctx);
 	return NULL;
 }
 #endif
 
-/* Called from the main thread once a shutdown has been signalled (ckpool.shutdown
+/* Called from the main thread once a shutdown has been signalled (fdcxpool.shutdown
  * set), before the process exits. Waits, bounded, for the ipcnotify thread to
  * finish disconnecting from the mining IPC on its own thread-affine capnp
  * thread (it clears btc_mining_ctx when done). Safe to call unconditionally:
@@ -10546,7 +10546,7 @@ void stratifier_shutdown_ipc(void)
 
 	/* Bound the wait comfortably above the ipcnotify wait window (5s) so it
 	 * has time to notice the shutdown, break out and disconnect. */
-	while (ckpool.btc_mining_ctx && waited++ < 200)
+	while (fdcxpool.btc_mining_ctx && waited++ < 200)
 		cksleep_ms(50);
 }
 
@@ -10559,43 +10559,43 @@ void *stratifier(void *arg)
 	sdata_t *sdata;
 
 	rename_proc(pi->processname);
-	LOGWARNING("%s stratifier starting", ckpool.name);
+	LOGWARNING("%s stratifier starting", fdcxpool.name);
 	sdata = ckzalloc(sizeof(sdata_t));
-	ckpool.sdata = sdata;
+	fdcxpool.sdata = sdata;
 	sdata->verbose = true;
 
 	/* Wait for the generator to have something for us */
-	while (!ckpool.proxy && !ckpool.generator_ready)
+	while (!fdcxpool.proxy && !fdcxpool.generator_ready)
 		cksleep_ms(10);
-	while (ckpool.remote && !ckpool.connector_ready)
+	while (fdcxpool.remote && !fdcxpool.connector_ready)
 		cksleep_ms(10);
 
-	if (!ckpool.proxy) {
-		if (!generator_checkaddr(ckpool.btcaddress, &ckpool.script, &ckpool.segwit)) {
+	if (!fdcxpool.proxy) {
+		if (!generator_checkaddr(fdcxpool.btcaddress, &fdcxpool.script, &fdcxpool.segwit)) {
 			LOGEMERG("Fatal: btcaddress invalid according to fdcxd");
 			goto out;
 		}
 
 		/* Store this for use elsewhere */
 		hex2bin(scriptsig_header_bin, scriptsig_header, 41);
-		sdata->txnlen = address_to_txn(sdata->txnbin, ckpool.btcaddress, ckpool.script, ckpool.segwit);
+		sdata->txnlen = address_to_txn(sdata->txnbin, fdcxpool.btcaddress, fdcxpool.script, fdcxpool.segwit);
 
 		/* Find a valid donation address if possible */
-		if (generator_checkaddr(ckpool.donaddress, &ckpool.donscript, &ckpool.donsegwit)) {
-			ckpool.donvalid = true;
-			sdata->dontxnlen = address_to_txn(sdata->dontxnbin, ckpool.donaddress, ckpool.donscript, ckpool.donsegwit);
-			LOGNOTICE("BTC donation address valid %s", ckpool.donaddress);
-		} else if (generator_checkaddr(ckpool.tndonaddress, &ckpool.donscript, &ckpool.donsegwit)) {
-			ckpool.donaddress = ckpool.tndonaddress;
-			ckpool.donvalid = true;
-			sdata->dontxnlen = address_to_txn(sdata->dontxnbin, ckpool.donaddress, ckpool.donscript, ckpool.donsegwit);
-			LOGNOTICE("BTC testnet donation address valid %s", ckpool.donaddress);
-		} else if (generator_checkaddr(ckpool.rtdonaddress, &ckpool.donscript, &ckpool.donsegwit)) {
-			ckpool.donaddress = ckpool.rtdonaddress;
-			ckpool.donvalid = true;
-			sdata->dontxnlen = address_to_txn(sdata->dontxnbin, ckpool.donaddress, ckpool.donscript, ckpool.donsegwit);
-			LOGNOTICE("BTC regtest donation address valid %s", ckpool.donaddress);
-			ckpool.regtest = true;
+		if (generator_checkaddr(fdcxpool.donaddress, &fdcxpool.donscript, &fdcxpool.donsegwit)) {
+			fdcxpool.donvalid = true;
+			sdata->dontxnlen = address_to_txn(sdata->dontxnbin, fdcxpool.donaddress, fdcxpool.donscript, fdcxpool.donsegwit);
+			LOGNOTICE("BTC donation address valid %s", fdcxpool.donaddress);
+		} else if (generator_checkaddr(fdcxpool.tndonaddress, &fdcxpool.donscript, &fdcxpool.donsegwit)) {
+			fdcxpool.donaddress = fdcxpool.tndonaddress;
+			fdcxpool.donvalid = true;
+			sdata->dontxnlen = address_to_txn(sdata->dontxnbin, fdcxpool.donaddress, fdcxpool.donscript, fdcxpool.donsegwit);
+			LOGNOTICE("BTC testnet donation address valid %s", fdcxpool.donaddress);
+		} else if (generator_checkaddr(fdcxpool.rtdonaddress, &fdcxpool.donscript, &fdcxpool.donsegwit)) {
+			fdcxpool.donaddress = fdcxpool.rtdonaddress;
+			fdcxpool.donvalid = true;
+			sdata->dontxnlen = address_to_txn(sdata->dontxnbin, fdcxpool.donaddress, fdcxpool.donscript, fdcxpool.donsegwit);
+			LOGNOTICE("BTC regtest donation address valid %s", fdcxpool.donaddress);
+			fdcxpool.regtest = true;
 		} else
 			LOGNOTICE("No valid donation address found");
 	}
@@ -10606,7 +10606,7 @@ void *stratifier(void *arg)
 	/* Set the initial id to time as high bits so as to not send the same
 	 * id on restarts */
 	randomiser <<= 32;
-	if (!ckpool.proxy)
+	if (!fdcxpool.proxy)
 		sdata->blockchange_id = sdata->workbase_id = randomiser;
 
 	cklock_init(&sdata->instance_lock);
@@ -10631,7 +10631,7 @@ void *stratifier(void *arg)
 
 	cklock_init(&sdata->txn_lock);
 	cklock_init(&sdata->workbase_lock);
-	if (!ckpool.proxy)
+	if (!fdcxpool.proxy)
 		create_pthread(&pth_blockupdate, blockupdate, NULL);
 	else {
 		mutex_init(&sdata->proxy_lock);
@@ -10639,18 +10639,18 @@ void *stratifier(void *arg)
 
 	mutex_init(&sdata->stats_lock);
 	mutex_init(&sdata->uastats_lock);
-	if (!ckpool.passthrough || ckpool.node)
+	if (!fdcxpool.passthrough || fdcxpool.node)
 		create_pthread(&pth_statsupdate, statsupdate, NULL);
 
 	mutex_init(&sdata->share_lock);
-	if (!ckpool.proxy) {
+	if (!fdcxpool.proxy) {
 #ifdef HAVE_CAPNP
 		/* Prefer the bitcoind mining IPC interface for block
 		 * notifications when a socket is configured and present,
 		 * falling back to ZMQ otherwise. */
-		if (ckpool.ipcmining && !access(ckpool.ipcmining, F_OK)) {
+		if (fdcxpool.ipcmining && !access(fdcxpool.ipcmining, F_OK)) {
 			LOGNOTICE("Using fdcxd mining IPC %s for block notifications",
-				  ckpool.ipcmining);
+				  fdcxpool.ipcmining);
 			create_pthread(&pth_zmqnotify, ipcnotify, NULL);
 		} else
 #endif
@@ -10661,22 +10661,22 @@ void *stratifier(void *arg)
 		 * generation. The service connection runs its own thread; block
 		 * generation falls back to getblocktemplate when it is not
 		 * ready. */
-		if (ckpool.ipcmining && !access(ckpool.ipcmining, F_OK)) {
-			ckpool.btc_template_svc = mining_ipc_service_connect(ckpool.ipcmining);
-			if (ckpool.btc_template_svc)
+		if (fdcxpool.ipcmining && !access(fdcxpool.ipcmining, F_OK)) {
+			fdcxpool.btc_template_svc = mining_ipc_service_connect(fdcxpool.ipcmining);
+			if (fdcxpool.btc_template_svc)
 				LOGNOTICE("Started mining IPC block template service on %s",
-					  ckpool.ipcmining);
+					  fdcxpool.ipcmining);
 			else
 				LOGWARNING("Failed to start mining IPC block template service");
 #ifdef HAVE_SV2
 			/* Phase 2: dedicated validation connection for checkBlock,
 			 * only needed when SV2 is configured (JD uses checkBlock
 			 * even if templates still use RPC). */
-			if (ckpool.sv2urls || ckpool.sv2jdurls) {
-				ckpool.btc_validation_svc = mining_ipc_service_connect(ckpool.ipcmining);
-				if (ckpool.btc_validation_svc)
+			if (fdcxpool.sv2urls || fdcxpool.sv2jdurls) {
+				fdcxpool.btc_validation_svc = mining_ipc_service_connect(fdcxpool.ipcmining);
+				if (fdcxpool.btc_validation_svc)
 					LOGNOTICE("Started mining IPC validation service (checkBlock) on %s",
-						  ckpool.ipcmining);
+						  fdcxpool.ipcmining);
 				else
 					LOGWARNING("Failed to start mining IPC validation service");
 			}
@@ -10685,8 +10685,8 @@ void *stratifier(void *arg)
 #endif
 	}
 
-	ckpool.stratifier_ready = true;
-	LOGWARNING("%s stratifier ready", ckpool.name);
+	fdcxpool.stratifier_ready = true;
+	LOGWARNING("%s stratifier ready", fdcxpool.name);
 
 	stratum_loop(pi);
 out:

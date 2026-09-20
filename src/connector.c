@@ -243,7 +243,7 @@ struct csender {
 
 void connector_upstream_msg(char *msg)
 {
-	cdata_t *cdata = ckpool.cdata;
+	cdata_t *cdata = fdcxpool.cdata;
 
 	LOGDEBUG("Upstreaming %s", msg);
 	ckmsgq_add(cdata->upstream_sends, msg);
@@ -335,7 +335,7 @@ int64_t connector_newclientid(void)
 {
 	int64_t ret;
 
-	cdata_t *cdata = ckpool.cdata;
+	cdata_t *cdata = fdcxpool.cdata;
 
 	ck_wlock(&cdata->lock);
 	ret = cdata->client_ids++;
@@ -360,7 +360,7 @@ static int accept_client(cdata_t *cdata, const int epfd, const uint64_t server)
 
 	sockd = cdata->serverfd[server];
 
-	if (unlikely(ckpool.maxclients && no_clients >= ckpool.maxclients)) {
+	if (unlikely(fdcxpool.maxclients && no_clients >= fdcxpool.maxclients)) {
 		static time_t last_full_warn = 0;
 		static int full_suppressed = 0;
 		time_t now_t = time(NULL);
@@ -433,8 +433,8 @@ static int accept_client(cdata_t *cdata, const int epfd, const uint64_t server)
 		cdata->nfds, fd, no_clients, client->address_name, port);
 
 #ifdef HAVE_SV2
-	if (ckpool.server_sv2 && server < (uint64_t)ckpool.serverurls &&
-	    ckpool.server_sv2[server]) {
+	if (fdcxpool.server_sv2 && server < (uint64_t)fdcxpool.serverurls &&
+	    fdcxpool.server_sv2[server]) {
 		/*
 		 * Reserve HS slot before keys/ECDH so rate limits cannot be
 		 * TOCTOUed past and expensive work is not free under flood.
@@ -454,9 +454,9 @@ static int accept_client(cdata_t *cdata, const int epfd, const uint64_t server)
 			return 0;
 		}
 		client->sv2 = true;
-		client->sv2_jd = ckpool.server_sv2_jd &&
-				server < (uint64_t)ckpool.serverurls &&
-				ckpool.server_sv2_jd[server];
+		client->sv2_jd = fdcxpool.server_sv2_jd &&
+				server < (uint64_t)fdcxpool.serverurls &&
+				fdcxpool.server_sv2_jd[server];
 		client->sv2c = sv2_conn_new(sv2_get_server_keys());
 		if (!client->sv2c) {
 			LOGERR("SV2 conn setup failed for %s", client->address_name);
@@ -541,7 +541,7 @@ static void stratifier_drop_id(const int64_t id)
 	char buf[256];
 
 	sprintf(buf, "dropclient=%"PRId64, id);
-	send_proc(ckpool.stratifier, buf);
+	send_proc(fdcxpool.stratifier, buf);
 }
 
 /* Complete the side effects after __drop_client has atomically invalidated and
@@ -598,9 +598,9 @@ static int finish_invalidate_client(cdata_t *cdata, client_instance_t *client,
 	client_instance_t *dead, *tmp;
 
 	ret = finish_drop_client(client, ret);
-	if ((!ckpool.passthrough || ckpool.node) && !client->passthrough)
+	if ((!fdcxpool.passthrough || fdcxpool.node) && !client->passthrough)
 		stratifier_drop_client(client);
-	if (ckpool.passthrough)
+	if (fdcxpool.passthrough)
 		generator_drop_client(client);
 
 	/* Cull old unused clients lazily when there are no more reference
@@ -907,7 +907,7 @@ static void send_client_bin(cdata_t *cdata, client_instance_t *client,
 
 void connector_sv2_send_plain(int64_t client_id, uint8_t *plain, size_t plainlen)
 {
-	cdata_t *cdata = ckpool.cdata;
+	cdata_t *cdata = fdcxpool.cdata;
 	client_instance_t *client;
 
 	if (!cdata || !plain) {
@@ -1013,7 +1013,7 @@ reparse:
 			strip_reserved_keys(root, false);
 			yyjson_mut_obj_add_sint(doc, root, "client_id", passthrough_id);
 		} else {
-			if (ckpool.redirector) {
+			if (fdcxpool.redirector) {
 				const char *method = yyjson_mut_get_str(
 					yyjson_mut_obj_get(root, "method"));
 
@@ -1036,11 +1036,11 @@ reparse:
 		 * do this unlocked as the occasional false negative can be
 		 * filtered by the stratifier. */
 		if (likely(!client->invalid)) {
-			if (!ckpool.passthrough)
+			if (!fdcxpool.passthrough)
 				stratifier_add_yyrecv(doc);
-			else if (ckpool.node)
+			else if (fdcxpool.node)
 				stratifier_add_yyrecv(doc);
-			else if (ckpool.passthrough)
+			else if (fdcxpool.passthrough)
 				generator_add_send(doc);
 		} else
 			yyjson_mut_doc_free(doc);
@@ -1126,7 +1126,7 @@ static void client_event_processor(struct epoll_event *event)
 {
 	const uint32_t events = event->events;
 	const uint64_t id = event->data.u64;
-	cdata_t *cdata = ckpool.cdata;
+	cdata_t *cdata = fdcxpool.cdata;
 	client_instance_t *client;
 
 	client = ref_client_by_id(cdata, id);
@@ -1308,7 +1308,7 @@ static void *receiver(void *arg)
 		LOGEMERG("FATAL: Failed to create epoll in receiver");
 		goto out;
 	}
-	serverfds = ckpool.serverurls;
+	serverfds = fdcxpool.serverurls;
 	/* Add all the serverfds to the epoll */
 	for (i = 0; i < serverfds; i++) {
 		/* The small values will be less than the first client ids */
@@ -1322,7 +1322,7 @@ static void *receiver(void *arg)
 	}
 
 	/* Wait for the stratifier to be ready for us */
-	while (!ckpool.stratifier_ready)
+	while (!fdcxpool.stratifier_ready)
 		cksleep_ms(10);
 
 	while (42) {
@@ -1339,7 +1339,7 @@ static void *receiver(void *arg)
 		if (now_t != last_reap) {
 			last_reap = now_t;
 			reap_idle_clients(cdata);
-			if (ckpool.redirector)
+			if (fdcxpool.redirector)
 				expire_redirector_shares(cdata);
 		}
 		if (unlikely(ret < 1)) {
@@ -1413,7 +1413,7 @@ static bool send_sender_send(cdata_t *cdata, sender_send_t *sender_send)
 
 	/* Increase sendbufsize to match large messages sent to clients - this
 	 * usually only applies to clients as mining nodes. */
-	if (unlikely(!ckpool.wmem_warn && sender_send->len > client->sendbufsize))
+	if (unlikely(!fdcxpool.wmem_warn && sender_send->len > client->sendbufsize))
 		client->sendbufsize = set_sendbufsize(client->fd, sender_send->len);
 
 	while (sender_send->len) {
@@ -1529,8 +1529,8 @@ static int64_t client_sendqueue_limit(const client_instance_t *client)
 {
 	int64_t limit;
 
-	if (ckpool.maxsendqueue > 0)
-		return ckpool.maxsendqueue;
+	if (fdcxpool.maxsendqueue > 0)
+		return fdcxpool.maxsendqueue;
 	if (client->remote || client->passthrough)
 		return REMOTE_SENDQUEUE_LIMIT;
 	/* Scale with the socket send buffer so clients on fat links are not
@@ -1580,7 +1580,7 @@ static int add_redirect(cdata_t *cdata, client_instance_t *client)
 		redirect = ckzalloc(sizeof(redirect_t));
 		strcpy(redirect->address_name, client->address_name);
 		redirect->redirect_no = cdata->redirect++;
-		if (cdata->redirect >= ckpool.redirecturls)
+		if (cdata->redirect >= fdcxpool.redirecturls)
 			cdata->redirect = 0;
 		HASH_ADD_STR(cdata->redirects, address_name, redirect);
 		found = false;
@@ -1596,7 +1596,7 @@ static int add_redirect(cdata_t *cdata, client_instance_t *client)
 static void redirect_client(client_instance_t *client)
 {
 	sender_send_t *sender_send;
-	cdata_t *cdata = ckpool.cdata;
+	cdata_t *cdata = fdcxpool.cdata;
 	yyjson_mut_doc *doc;
 	size_t len;
 	char *buf;
@@ -1614,7 +1614,7 @@ static void redirect_client(client_instance_t *client)
 
 	num = add_redirect(cdata, client);
 	doc = yyjson_mut_pack("{snsss[ssi]}", "id", "method", "client.reconnect",
-			      "params", ckpool.redirecturl[num], ckpool.redirectport[num], 0);
+			      "params", fdcxpool.redirecturl[num], fdcxpool.redirectport[num], 0);
 	buf = yyjson_mut_write(doc, YYJSON_WRITE_NEWLINE_AT_END, &len);
 	yyjson_mut_doc_free(doc);
 
@@ -1715,9 +1715,9 @@ static void send_client(cdata_t *cdata, const int64_t id, char *buf)
 		return;
 	}
 
-	if (unlikely(ckpool.node && !id)) {
+	if (unlikely(fdcxpool.node && !id)) {
 		LOGDEBUG("Message for node: %s", buf);
-		send_proc(ckpool.stratifier, buf);
+		send_proc(fdcxpool.stratifier, buf);
 		free(buf);
 		return;
 	}
@@ -1750,7 +1750,7 @@ static void send_client(cdata_t *cdata, const int64_t id, char *buf)
 			free(buf);
 			return;
 		}
-		if (ckpool.redirector) {
+		if (fdcxpool.redirector) {
 			bool redirectable;
 
 			ck_rlock(&cdata->lock);
@@ -1793,7 +1793,7 @@ _send_client_yyjson(cdata_t *cdata, int64_t client_id, yyjson_mut_doc *doc,
 		return;
 	}
 
-	if (ckpool.node && (client = ref_client_by_id(cdata, client_id))) {
+	if (fdcxpool.node && (client = ref_client_by_id(cdata, client_id))) {
 		yyjson_mut_doc *tmp_doc = yyjson_mut_doc_mut_copy(doc, &ckyyalc);
 		yyjson_mut_val *root = yyjson_mut_doc_get_root(tmp_doc);
 
@@ -1837,9 +1837,9 @@ static void passthrough_client(cdata_t *cdata, client_instance_t *client)
 	client->passthrough = true;
 	doc = yyjson_mut_pack("{sb}", "result", true);
 	send_client_yyjson(cdata, client->id, doc);
-	if (!ckpool.rmem_warn)
+	if (!fdcxpool.rmem_warn)
 		set_recvbufsize(client->fd, 1048576);
-	if (!ckpool.wmem_warn)
+	if (!fdcxpool.wmem_warn)
 		client->sendbufsize = set_sendbufsize(client->fd, 1048576);
 }
 
@@ -1860,9 +1860,9 @@ static bool connect_upstream(connsock_t *cs)
 	keep_sockalive(cs->fd);
 
 	/* We want large send buffers for upstreaming messages */
-	if (!ckpool.rmem_warn)
+	if (!fdcxpool.rmem_warn)
 		set_recvbufsize(cs->fd, 2097152);
-	if (!ckpool.wmem_warn)
+	if (!fdcxpool.wmem_warn)
 		cs->sendbufsiz = set_sendbufsize(cs->fd, 2097152);
 
 	req = yyjson_mut_pack("{ss,s[s]}",
@@ -1902,7 +1902,7 @@ out:
 
 static void usend_process(char *buf)
 {
-	cdata_t *cdata = ckpool.cdata;
+	cdata_t *cdata = fdcxpool.cdata;
 	connsock_t *cs = &cdata->upstream_cs;
 	int len, sent;
 
@@ -1938,7 +1938,7 @@ static void ping_upstream(cdata_t *cdata)
 
 static void *urecv_process(void __maybe_unused *arg)
 {
-	cdata_t *cdata = ckpool.cdata;
+	cdata_t *cdata = fdcxpool.cdata;
 	connsock_t *cs = &cdata->upstream_cs;
 	bool alive = true;
 
@@ -2013,12 +2013,12 @@ static bool setup_upstream(cdata_t *cdata)
 	bool ret = false;
 	pthread_t pth;
 
-	if (!ckpool.upstream) {
+	if (!fdcxpool.upstream) {
 		LOGEMERG("No upstream server set in remote trusted server mode");
 		goto out;
 	}
-	if (!extract_sockaddr(ckpool.upstream, &cs->url, &cs->port)) {
-		LOGEMERG("Failed to extract upstream address from %s", ckpool.upstream);
+	if (!extract_sockaddr(fdcxpool.upstream, &cs->url, &cs->port)) {
+		LOGEMERG("Failed to extract upstream address from %s", fdcxpool.upstream);
 		goto out;
 	}
 
@@ -2037,7 +2037,7 @@ out:
 
 static void client_yymessage_processor(yyjson_mut_doc *doc)
 {
-	cdata_t *cdata = ckpool.cdata;
+	cdata_t *cdata = fdcxpool.cdata;
 	client_instance_t *client;
 	yyjson_mut_val *root;
 	int64_t client_id;
@@ -2056,7 +2056,7 @@ static void client_yymessage_processor(yyjson_mut_doc *doc)
 		yyjson_mut_obj_add_sint(doc, root, "client_id", client_id & 0xffffffffll);
 
 	/* Flag redirector clients once they've been authorised */
-	if (ckpool.redirector && (client = ref_client_by_id(cdata, client_id))) {
+	if (fdcxpool.redirector && (client = ref_client_by_id(cdata, client_id))) {
 		yyjson_mut_val *method_val = yyjson_mut_obj_get(root, "node.method");
 		const char *method = yyjson_mut_get_str(method_val);
 
@@ -2083,7 +2083,7 @@ static void client_yymessage_processor(yyjson_mut_doc *doc)
 void _connector_add_yymessage(yyjson_mut_doc *doc, const char *file,
 			     const char *func, const int line)
 {
-	cdata_t *cdata = ckpool.cdata;
+	cdata_t *cdata = fdcxpool.cdata;
 
 	if (unlikely(!doc)) {
 		LOGWARNING("_connector_add_yymessage received NULL doc from %s %s:%d",
@@ -2183,9 +2183,9 @@ char *connector_stats(void *data, const int runtime)
 
 void connector_send_fd(const int fdno, const int sockd)
 {
-	cdata_t *cdata = ckpool.cdata;
+	cdata_t *cdata = fdcxpool.cdata;
 
-	if (fdno > -1 && fdno < ckpool.serverurls)
+	if (fdno > -1 && fdno < fdcxpool.serverurls)
 		send_fd(cdata->serverfd[fdno], sockd);
 	else
 		LOGWARNING("Connector asked to send invalid fd %d", fdno);
@@ -2202,7 +2202,7 @@ static void connector_loop(proc_instance_t *pi, cdata_t *cdata)
 	last_stats = cdata->start_time;
 
 retry:
-	if (ckpool.passthrough) {
+	if (fdcxpool.passthrough) {
 		time_t diff = time(NULL);
 
 		if (diff - last_stats >= 60) {
@@ -2276,7 +2276,7 @@ retry:
 	} else if (cmdmatch(buf, "reject")) {
 		LOGDEBUG("Connector received reject signal");
 		cdata->accept = false;
-		if (ckpool.passthrough)
+		if (fdcxpool.passthrough)
 			drop_all_clients(cdata);
 	} else if (cmdmatch(buf, "stats")) {
 		char *msg;
@@ -2285,7 +2285,7 @@ retry:
 		msg = connector_stats(cdata, 0);
 		send_unix_msg(umsg->sockd, msg);
 	} else if (cmdmatch(buf, "loglevel")) {
-		sscanf(buf, "loglevel=%d", &ckpool.loglevel);
+		sscanf(buf, "loglevel=%d", &fdcxpool.loglevel);
 	} else if (cmdmatch(buf, "passthrough")) {
 		client_instance_t *client;
 
@@ -2305,7 +2305,7 @@ retry:
 		int fdno = -1;
 
 		sscanf(buf, "getxfd%d", &fdno);
-		if (fdno > -1 && fdno < ckpool.serverurls)
+		if (fdno > -1 && fdno < fdcxpool.serverurls)
 			send_fd(cdata->serverfd[fdno], umsg->sockd);
 	} else if (cmdmatch(buf, "remote")) {
 		int64_t client = -1;
@@ -2325,21 +2325,21 @@ void *connector(void *arg)
 	int threads, sockd, i, tries = 0;
 
 	rename_proc(pi->processname);
-	LOGWARNING("%s connector starting", ckpool.name);
-	ckpool.cdata = cdata;
+	LOGWARNING("%s connector starting", fdcxpool.name);
+	fdcxpool.cdata = cdata;
 
 	/* serverurls always set in main: explicit SV1 and/or SV2, or one default SV1. */
-	cdata->serverfd = ckalloc(sizeof(int *) * ckpool.serverurls);
+	cdata->serverfd = ckalloc(sizeof(int *) * fdcxpool.serverurls);
 
-	for (i = 0; i < ckpool.serverurls; i++) {
+	for (i = 0; i < fdcxpool.serverurls; i++) {
 		char oldurl[INET6_ADDRSTRLEN], oldport[8];
-		char *serverurl = ckpool.serverurl[i];
+		char *serverurl = fdcxpool.serverurl[i];
 		const char *kind = "SV1";
 		int port;
 
 #ifdef HAVE_SV2
-		if (ckpool.server_sv2 && ckpool.server_sv2[i]) {
-			if (ckpool.server_sv2_jd && ckpool.server_sv2_jd[i])
+		if (fdcxpool.server_sv2 && fdcxpool.server_sv2[i]) {
+			if (fdcxpool.server_sv2_jd && fdcxpool.server_sv2_jd[i])
 				kind = "SV2 Job Declaration";
 			else
 				kind = "SV2 mining";
@@ -2353,11 +2353,11 @@ void *connector(void *arg)
 		/* All high port servers are treated as highdiff ports (SV1 and
 		 * SV2). Mirrored by report_config() for --testconfig, which
 		 * never gets this far; keep the two rules in step. */
-		if (port > 4000 && ckpool.server_highdiff) {
+		if (port > 4000 && fdcxpool.server_highdiff) {
 			LOGNOTICE("Highdiff server %s", serverurl);
-			ckpool.server_highdiff[i] = true;
+			fdcxpool.server_highdiff[i] = true;
 		}
-		sockd = ckpool.oldconnfd[i];
+		sockd = fdcxpool.oldconnfd[i];
 		if (url_from_socket(sockd, oldurl, oldport)) {
 			if (strcmp(newurl, oldurl) || strcmp(newport, oldport)) {
 				LOGWARNING("Handed over socket url %s:%s does not match config %s:%s, creating new socket",
@@ -2394,9 +2394,9 @@ void *connector(void *arg)
 
 #ifdef HAVE_SV2
 	/* Paths defaulted in parse_config to {socket_dir}sv2_{authority,static}.key */
-	if (ckpool.sv2urls || ckpool.sv2jdurls) {
-		const char *auth_path = ckpool.sv2_authority_key;
-		const char *stat_path = ckpool.sv2_static_key;
+	if (fdcxpool.sv2urls || fdcxpool.sv2jdurls) {
+		const char *auth_path = fdcxpool.sv2_authority_key;
+		const char *stat_path = fdcxpool.sv2_static_key;
 
 		if (!sv2_init_server_keys(auth_path, stat_path))
 			LOGERR("SV2 Noise key init failed — SV2 clients will be rejected");
@@ -2409,7 +2409,7 @@ void *connector(void *arg)
 
 	cdata->cympq = create_ckmsgq("cympq", &client_yymessage_processor);
 
-	if (ckpool.remote && !setup_upstream(cdata))
+	if (fdcxpool.remote && !setup_upstream(cdata))
 		goto out;
 
 	cklock_init(&cdata->lock);
@@ -2417,7 +2417,7 @@ void *connector(void *arg)
 	cdata->nfds = 0;
 	/* Set the client id to the highest serverurl count to distinguish
 	 * them from the server fds in epoll. */
-	cdata->client_ids = ckpool.serverurls;
+	cdata->client_ids = fdcxpool.serverurls;
 	threads = sysconf(_SC_NPROCESSORS_ONLN) / 2 ? : 1;
 	cdata->nsenders = threads;
 	cdata->csenders = ckzalloc(sizeof(csender_t) * cdata->nsenders);
@@ -2434,8 +2434,8 @@ void *connector(void *arg)
 	create_pthread(&cdata->pth_receiver, receiver, cdata);
 	cdata->start_time = time(NULL);
 
-	ckpool.connector_ready = true;
-	LOGWARNING("%s connector ready", ckpool.name);
+	fdcxpool.connector_ready = true;
+	LOGWARNING("%s connector ready", fdcxpool.name);
 
 	connector_loop(pi, cdata);
 out:

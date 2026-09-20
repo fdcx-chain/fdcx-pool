@@ -23,10 +23,10 @@
 
 #define RPC_TIMEOUT 60
 
-struct ckpool_instance;
-typedef struct ckpool_instance ckpool_t;
+struct fdcxpool_instance;
+typedef struct fdcxpool_instance fdcxpool_t;
 
-extern ckpool_t ckpool;
+extern fdcxpool_t fdcxpool;
 
 struct ckmsg {
 	struct ckmsg *next;
@@ -128,7 +128,7 @@ struct server_instance {
 
 typedef struct server_instance server_instance_t;
 
-struct ckpool_instance {
+struct fdcxpool_instance {
 	/* Start time */
 	time_t starttime;
 	/* Start pid */
@@ -237,7 +237,7 @@ struct ckpool_instance {
 	/* Are we running in userproxy mode */
 	bool userproxy;
 
-	/* Should we daemonise the ckpool process */
+	/* Should we daemonise the fdcxpool process */
 	bool daemon;
 
 	/* Should we disable the throbber */
@@ -456,7 +456,7 @@ struct apimsg {
 	int sockd;
 };
 
-//static inline void ckpool_api(apimsg_t __maybe_unused *apimsg) {};
+//static inline void fdcxpool_api(apimsg_t __maybe_unused *apimsg) {};
 static inline yyjson_mut_doc *yyjson_encode_errormsg(yyjson_read_err __maybe_unused *err_val) { return NULL; };
 static inline yyjson_mut_doc *yyjson_errormsg(const char __maybe_unused *fmt, ...) { return NULL; };
 static inline void send_api_yyresponse(yyjson_mut_doc *doc, const int __maybe_unused sockd)
