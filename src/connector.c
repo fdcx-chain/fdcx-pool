@@ -16,8 +16,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "ckpool.h"
-#include "libckpool.h"
+#include "fdcxpool.h"
+#include "libfdcxpool.h"
 #include "uthash.h"
 #include "utlist.h"
 #include "stratifier.h"

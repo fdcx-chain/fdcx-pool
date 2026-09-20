@@ -9,8 +9,8 @@
 
 /* This file should contain all exported functions of libckpool */
 
-#ifndef LIBCKPOOL_H
-#define LIBCKPOOL_H
+#ifndef LIBFDCXPOOL_H
+#define LIBFDCXPOOL_H
 
 #include <errno.h>
 #include <inttypes.h>
@@ -678,4 +678,4 @@ void target_from_diff(uchar *target, double diff);
 
 void gen_hash(uchar *data, uchar *hash, int len);
 
-#endif /* LIBCKPOOL_H */
+#endif /* LIBFDCXPOOL_H */

@@ -30,8 +30,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "ckpool.h"
-#include "libckpool.h"
+#include "fdcxpool.h"
+#include "libfdcxpool.h"
 #include "generator.h"
 #include "connector.h"
 #include "uthash.h"

@@ -12,8 +12,8 @@
 #include <math.h>
 #include <string.h>
 
-#include "ckpool.h"
-#include "libckpool.h"
+#include "fdcxpool.h"
+#include "libfdcxpool.h"
 #include "sha2.h"
 #include "connector.h"
 #include "stratifier.h"
@@ -606,13 +606,13 @@ static double clamp_channel_diff(double diff)
 
 /*
  * A server (listen port) above 4000 is a highdiff port: like SV1, sessions on
- * it float no lower than ckpool.highdiff. Returns the floor (0 if not highdiff).
+ * it float no lower than fdcxpool.highdiff. Returns the floor (0 if not highdiff).
  */
 static double server_diff_floor(int server)
 {
 	if (ckpool.server_highdiff && server >= 0 && server < ckpool.serverurls &&
 	    ckpool.server_highdiff[server])
-		return (double)ckpool.highdiff;
+		return (double)fdcxpool.highdiff;
 	return 0.0;
 }
 

@@ -15,11 +15,11 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "ckpool.h"
-#include "libckpool.h"
+#include "fdcxpool.h"
+#include "libfdcxpool.h"
 #include "generator.h"
 #include "stratifier.h"
-#include "bitcoin.h"
+#include "fdcx_node.h"
 #include "uthash.h"
 #include "utlist.h"
 #ifdef HAVE_SV2

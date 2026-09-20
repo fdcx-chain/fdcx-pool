@@ -7,8 +7,8 @@
  * any later version.  See COPYING for more details.
  */
 
-#ifndef CKPOOL_H
-#define CKPOOL_H
+#ifndef FDCXPOOL_H
+#define FDCXPOOL_H
 
 #include "config.h"
 
@@ -16,7 +16,7 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 
-#include "libckpool.h"
+#include "libfdcxpool.h"
 #include "uthash.h"
 #include "yyjson.h"
 #include "yyjson_util.h"
@@ -472,4 +472,4 @@ static inline int64_t subclient(const int64_t client_id)
 	return (client_id >> 32);
 }
 
-#endif /* CKPOOL_H */
+#endif /* FDCXPOOL_H */

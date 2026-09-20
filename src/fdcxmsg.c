@@ -18,7 +18,7 @@
 #include <unistd.h>
 #include <ctype.h>
 
-#include "libckpool.h"
+#include "libfdcxpool.h"
 #include "utlist.h"
 
 struct input_log {

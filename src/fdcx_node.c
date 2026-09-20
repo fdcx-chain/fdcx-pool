@@ -11,9 +11,9 @@
 
 #include <string.h>
 
-#include "ckpool.h"
-#include "libckpool.h"
-#include "bitcoin.h"
+#include "fdcxpool.h"
+#include "libfdcxpool.h"
+#include "fdcx_node.h"
 #include "stratifier.h"
 #include "yyjson.h"
 

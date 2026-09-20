@@ -11,7 +11,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "libckpool.h"
+#include "libfdcxpool.h"
 #include "sv2_conn.h"
 
 static struct sv2_noise_server_keys g_sv2_keys;

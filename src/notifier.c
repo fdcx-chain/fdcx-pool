@@ -13,7 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "libckpool.h"
+#include "libfdcxpool.h"
 
 int main(int argc, char **argv)
 {

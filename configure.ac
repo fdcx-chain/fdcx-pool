@@ -1,4 +1,4 @@
-AC_INIT([ckpool],[1.2.0],[kernel@kolivas.org])
+AC_INIT([fdcxpool],[1.2.0],[webmaster@feardc.net])
 
 dnl Must come before anything that expands AC_PROG_CC/AC_PROG_CXX, which is as
 dnl early as AC_USE_SYSTEM_EXTENSIONS below. Autoconf fills in a bare "-g -O2"
@@ -22,7 +22,7 @@ fi
 
 AC_CANONICAL_TARGET
 AC_CONFIG_MACRO_DIR([m4])
-AC_CONFIG_SRCDIR([src/ckpool.c])
+AC_CONFIG_SRCDIR([src/fdcxpool.c])
 AC_CONFIG_HEADERS([config.h])
 
 AM_INIT_AUTOMAKE([foreign subdir-objects])
@@ -117,7 +117,7 @@ AC_SEARCH_LIBS(pthread_mutex_trylock, pthread, , echo "Error: Required library p
 AC_SEARCH_LIBS(zmq_socket, zmq, ZMQ=yes, ZMQ=no)
 
 dnl Optional Cap'n Proto (capnp-rpc) for the Bitcoin Core mining IPC interface.
-dnl When present, ckpool builds the C++ IPC shim (ipc/mining) and prefers the
+dnl When present, fdcxpool builds the C++ IPC shim (ipc/mining) and prefers the
 dnl IPC interface for block notifications, falling back to ZMQ otherwise.
 CAPNP_CFLAGS=""
 CAPNP_LIBS=""

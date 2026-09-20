@@ -11,7 +11,7 @@
 
 #include <stdarg.h>
 #include <string.h>
-#include "libckpool.h"
+#include "libfdcxpool.h"
 #include "yyjson.h"
 
 /* yyjson custom allocator using ckalloc */

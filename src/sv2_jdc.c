@@ -34,8 +34,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "ckpool.h"
-#include "libckpool.h"
+#include "fdcxpool.h"
+#include "libfdcxpool.h"
 #include "sv2_cb.h"
 #include "sv2_codec.h"
 #include "sv2_jdc.h"

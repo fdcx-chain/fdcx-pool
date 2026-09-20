@@ -28,9 +28,9 @@
 #include "mining_ipc.h"
 #endif
 
-#include "ckpool.h"
-#include "libckpool.h"
-#include "bitcoin.h"
+#include "fdcxpool.h"
+#include "libfdcxpool.h"
+#include "fdcx_node.h"
 #include "sha2.h"
 #include "stratifier.h"
 #include "uthash.h"
@@ -3961,7 +3961,7 @@ static stratum_instance_t *__stratum_add_instance(int64_t id, const char *addres
 	client->server = server;
 	client->diff = client->old_diff = ckpool.startdiff;
 	if (ckpool.server_highdiff && ckpool.server_highdiff[server]) {
-		client->suggest_diff = ckpool.highdiff;
+		client->suggest_diff = fdcxpool.highdiff;
 		if (client->suggest_diff > client->diff)
 			client->diff = client->old_diff = client->suggest_diff;
 	}

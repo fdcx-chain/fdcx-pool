@@ -7,8 +7,8 @@
  * any later version.  See COPYING for more details.
  */
 
-#ifndef BITCOIN_H
-#define BITCOIN_H
+#ifndef FDCX_NODE_H
+#define FDCX_NODE_H
 
 typedef struct genwork gbtbase_t;
 
@@ -30,4 +30,4 @@ void precious_block(connsock_t *cs, const char *params);
 void submit_txn(connsock_t *cs, const char *params);
 char *get_txn(connsock_t *cs, const char *hash);
 
-#endif /* BITCOIN_H */
+#endif /* FDCX_NODE_H */

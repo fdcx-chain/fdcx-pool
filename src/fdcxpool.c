@@ -25,8 +25,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "ckpool.h"
-#include "libckpool.h"
+#include "fdcxpool.h"
+#include "libfdcxpool.h"
 #include "generator.h"
 #include "stratifier.h"
 #include "connector.h"
@@ -460,7 +460,7 @@ retry:
 		LOGWARNING("Listener received restart message, attempting handover");
 		send_unix_msg(sockd, "restarting");
 		if (!fork()) {
-			if (!ckpool.handover) {
+			if (!fdcxpool.handover) {
 				ckpool.initial_args[ckpool.args++] = strdup("-H");
 				ckpool.initial_args[ckpool.args] = NULL;
 			}
@@ -1025,7 +1025,7 @@ static bool write_pid(const char *path, proc_instance_t *pi, const pid_t pid, co
 {
 	FILE *fp;
 
-	if (ckpool.handover && oldpid && !pid_wait(oldpid, 500)) {
+	if (fdcxpool.handover && oldpid && !pid_wait(oldpid, 500)) {
 		LOGWARNING("Old process pid %d failed to shutdown cleanly, terminating", oldpid);
 		terminate_oldpid(pi, oldpid);
 	}
@@ -1775,7 +1775,7 @@ static void parse_config(void)
 	yyjson_obj_get_string(&ckpool.upstream, json_conf, "upstream");
 	yyjson_obj_get_int64(&ckpool.mindiff, json_conf, "mindiff");
 	yyjson_obj_get_int64(&ckpool.startdiff, json_conf, "startdiff");
-	yyjson_obj_get_int64(&ckpool.highdiff, json_conf, "highdiff");
+	yyjson_obj_get_int64(&fdcxpool.highdiff, json_conf, "highdiff");
 	yyjson_obj_get_int64(&ckpool.maxdiff, json_conf, "maxdiff");
 	yyjson_obj_get_string(&ckpool.logdir, json_conf, "logdir");
 	yyjson_obj_get_int(&ckpool.maxclients, json_conf, "maxclients");
@@ -1860,7 +1860,7 @@ static void manage_old_instance(proc_instance_t *pi)
 		fclose(fp);
 		if (ret == 1 && !(kill_pid(oldpid, 0))) {
 			LOGNOTICE("Old process %s pid %d still exists", pi->processname, oldpid);
-			if (ckpool.handover) {
+			if (fdcxpool.handover) {
 				LOGINFO("Saving pid to be handled at handover");
 				pi->oldpid = oldpid;
 				return;
@@ -2010,7 +2010,7 @@ static void report_config(void)
 
 	printf("mindiff = %"PRId64"\n", ckpool.mindiff);
 	printf("startdiff = %"PRId64"\n", ckpool.startdiff);
-	printf("highdiff = %"PRId64"\n", ckpool.highdiff);
+	printf("highdiff = %"PRId64"\n", fdcxpool.highdiff);
 	printf("maxdiff = %"PRId64"\n", ckpool.maxdiff);
 	printf("nonce1length = %d\n", ckpool.nonce1length);
 	printf("nonce2length = %d\n", ckpool.nonce2length);
@@ -2126,7 +2126,7 @@ int main(int argc, char **argv)
 				ckpool.grpnam = optarg;
 				break;
 			case 'H':
-				ckpool.handover = true;
+				fdcxpool.handover = true;
 				ckpool.killold = true;
 				break;
 			case 'h':
@@ -2208,15 +2208,15 @@ int main(int argc, char **argv)
 
 	if (!ckpool.name) {
 		if (ckpool.node)
-			ckpool.name = "cknode";
+			ckpool.name = "fdcxnode";
 		else if (ckpool.redirector)
-			ckpool.name = "ckredirector";
+			ckpool.name = "fdcxredirector";
 		else if (ckpool.passthrough)
-			ckpool.name = "ckpassthrough";
+			ckpool.name = "fdcxpassthrough";
 		else if (ckpool.proxy)
-			ckpool.name = "ckproxy";
+			ckpool.name = "fdcxproxy";
 		else
-			ckpool.name = "ckpool";
+			ckpool.name = "fdcxpool";
 	}
 	snprintf(buf, 15, "%s", ckpool.name);
 	prctl(PR_SET_NAME, buf, 0, 0, 0);
@@ -2304,8 +2304,8 @@ int main(int argc, char **argv)
 	/* Modern default; match shipped example confs. Override with "startdiff". */
 	if (!ckpool.startdiff)
 		ckpool.startdiff = 10000;
-	if (!ckpool.highdiff)
-		ckpool.highdiff = 1000000;
+	if (!fdcxpool.highdiff)
+		fdcxpool.highdiff = 1000000;
 	if (!ckpool.logdir)
 		ckpool.logdir = strdup("logs");
 #ifdef HAVE_SV2
@@ -2446,7 +2446,7 @@ int main(int argc, char **argv)
 	name_process_sockname(&ckpool.main.us, &ckpool.main);
 	ckpool.oldconnfd = ckzalloc(sizeof(int *) * ckpool.serverurls);
 	manage_old_instance(&ckpool.main);
-	if (ckpool.handover) {
+	if (fdcxpool.handover) {
 		const char *path = ckpool.main.us.path;
 
 		if (send_recv_path(path, "ping")) {

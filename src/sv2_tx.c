@@ -9,7 +9,7 @@
 
 #include <string.h>
 
-#include "libckpool.h"
+#include "libfdcxpool.h"
 #include "sv2_tx.h"
 
 void sv2_write_compact_size(uint8_t **p, uint64_t n)

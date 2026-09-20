@@ -25,7 +25,7 @@
 #include "fdcx_pow.h"
 #include <fdcxhash.h>
 
-// ckpool's difficulty math (libckpool.c), reproduced so the KAT is standalone.
+// ckpool's difficulty math (libfdcxpool.c), reproduced so the KAT is standalone.
 static const double truediffone =
     26959535291011309493156476344723991336010898738574164086137773096960.0;
 static const double bits192 = 6277101735386680763835789423207666416102355444464034512896.0;

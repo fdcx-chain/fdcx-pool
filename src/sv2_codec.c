@@ -8,7 +8,7 @@
 
 #include <string.h>
 
-#include "libckpool.h"
+#include "libfdcxpool.h"
 #include "sv2_codec.h"
 
 bool sv2_decode_header(const uint8_t *buf, size_t len, struct sv2_frame *out)
