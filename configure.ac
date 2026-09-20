@@ -37,7 +37,7 @@ AM_MAINTAINER_MODE
 
 dnl Checks for programs
 AC_PROG_CC
-dnl C++ compiler required for the optional Cap'n Proto mining IPC shim
+dnl C++ compiler required for the FDCXHash bridge (src/fdcx_pow.cpp -> src/fdcx-hash)
 AC_PROG_CXX
 # gl_EARLY - maybe later
 AM_PROG_CC_C_O
@@ -72,19 +72,8 @@ AC_SEARCH_LIBS(exp, m, , echo "Error: Required library math not found." && exit 
 AC_SEARCH_LIBS(pthread_mutex_trylock, pthread, , echo "Error: Required library pthreads not found." && exit 1)
 AC_SEARCH_LIBS(zmq_socket, zmq, ZMQ=yes, ZMQ=no)
 
-dnl Optional Cap'n Proto (capnp-rpc) for the Bitcoin Core mining IPC interface.
-dnl When present, fdcxpool builds the C++ IPC shim (ipc/mining) and prefers the
-dnl IPC interface for block notifications, falling back to ZMQ otherwise.
-CAPNP_CFLAGS=""
-CAPNP_LIBS=""
-CAPNP_REQ="pkg-config package capnp-rpc (e.g. libcapnp-dev), C++ compiler"
-PKG_CHECK_MODULES([CAPNP], [capnp-rpc],
-  [CAPNP=yes
-   AC_DEFINE([HAVE_CAPNP], [1], [Have Cap'n Proto (capnp-rpc) for the mining IPC interface])],
-  [CAPNP=no])
-AC_SUBST(CAPNP_CFLAGS)
-AC_SUBST(CAPNP_LIBS)
-AM_CONDITIONAL([HAVE_CAPNP], [test x$CAPNP = xyes])
+dnl Cap'n Proto mining-IPC (ipc/mining) removed — FDCX launches V1 only and talks to fdcxd
+dnl via getblocktemplate RPC (+ optional ZMQ block-notify), not Bitcoin Core's mining IPC.
 
 dnl Stratum V2 removed — FDCX launches Stratum V1 only. (Dropped with the vendored
 dnl src/secp256k1 + libsodium deps; re-add here if SV2 is ever pursued.)
@@ -99,18 +88,11 @@ echo
 echo "Compilation............: make (or gmake)"
 echo "  SHA-256..............: portable C (sha2.c)"
 echo "  ZMQ..................: $ZMQ"
-if test "x$CAPNP" = "xyes"; then
-  echo "  IPC (mining Cap'n)...: yes"
-else
-  echo "  IPC (mining Cap'n)...: no"
-  echo "    requires...........: $CAPNP_REQ"
-fi
+echo "  IPC (mining Cap'n)...: removed (V1 only)"
 echo "  SV2 (Stratum V2).....: removed (V1 only)"
 echo "  CPPFLAGS.............: $CPPFLAGS"
 echo "  CFLAGS...............: $CFLAGS"
-if test "x$CAPNP" = "xyes"; then
-  echo "  CXXFLAGS.............: $CXXFLAGS"
-fi
+echo "  CXXFLAGS.............: $CXXFLAGS"
 echo "  LDFLAGS..............: $LDFLAGS"
 echo "  LDADD................: $LIBS"
 echo "  ARCHITECTURE.........: $host_cpu"

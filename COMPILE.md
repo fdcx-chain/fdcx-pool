@@ -16,12 +16,12 @@ sudo apt install build-essential autoconf automake libtool pkg-config \
 - **cmake** — required: `src/fdcx-hash` (FDCXHash, the PoW) is built as a static lib via its
   own CMake and linked in (single source of truth with the node).
 - **libzmq3-dev** — optional, for `zmqblock` fast block notifications from `fdcxd`.
-- **libcapnp-dev** — optional, for the Bitcoin Core mining-IPC interface (falls back to ZMQ/poll).
 
-**Stratum V1 only** — Stratum V2 has been removed (its `sv2_*` sources, the vendored
-`src/secp256k1`, and the libsodium/yasm-adjacent build wiring are all gone). To pursue SV2
-later it would need to be re-added: re-vendor secp256k1 (ellswift+schnorrsig), install
-`libsodium-dev`, restore the `sv2_*` sources + `HAVE_SV2` wiring.
+The pool talks to `fdcxd` via **`getblocktemplate`/`submitblock` RPC** (+ optional ZMQ
+block-notify). **Stripped-down for the V1 launch:** Stratum V2 (its `sv2_*` sources + vendored
+`src/secp256k1` + libsodium), the Cap'n Proto **mining-IPC** bridge (`ipc/mining/` + libcapnp),
+and the optimized SHA-256 asm (yasm) are all removed. To bring any of them back you'd re-add
+the sources + the `configure.ac`/`Makefile.am` wiring + the dep.
 
 ## Build
 
@@ -36,9 +36,12 @@ mkdir -p build && cd build
 make
 ```
 
-`make` is self-contained: it builds `src/fdcx-hash` (CMake → `build/fdcxhash-build/`) and the
-vendored `libsecp256k1` (into `build/src/secp256k1/`) before linking, no manual step. The
-configure summary prints which optional features (YASM / ZMQ / IPC / SV2) were enabled.
+`make` is self-contained: it builds `src/fdcx-hash` (CMake → `build/fdcxhash-build/`) before
+linking, no manual step. The configure summary prints whether the one optional feature (ZMQ
+block-notify) was enabled.
+
+The key line is `../configure` run **from inside `build/`** — that's what makes autotools build
+under `build/` instead of in `src/`. Running `./configure` from the source root builds in-tree.
 
 Binaries land in **`build/src/`**: `fdcxpool` (the pool/stratum server), `fdcxmsg` (admin socket
 client), `notifier`. `make install` also drops an `fdcxproxy` symlink for proxy mode. (A plain

@@ -24,9 +24,6 @@
 #include <zmq.h>
 #endif
 
-#ifdef HAVE_CAPNP
-#include "mining_ipc.h"
-#endif
 
 #include "fdcxpool.h"
 #include "libfdcxpool.h"
@@ -856,10 +853,6 @@ static void clear_workbase(workbase_t *wb)
 		yyjson_mut_doc_free(wb->yymerkle_doc);
 	if (wb->gbtdoc)
 		yyjson_doc_free(wb->gbtdoc);
-#ifdef HAVE_CAPNP
-	if (wb->tmpl)
-		mining_block_template_destroy(wb->tmpl);
-#endif
 	free(wb);
 }
 
@@ -1613,122 +1606,6 @@ static void gbt_witness_data(workbase_t *wb, yyjson_val *txn_array)
 	wb->insert_witness = true;
 }
 
-#ifdef HAVE_CAPNP
-/* Build a workbase from the mining IPC interface (createNewBlock) instead of
- * getblocktemplate. Populates the same fields the GBT path does so that
- * generate_coinbase() and all downstream stratum handling work unchanged; the
- * template handle is retained for submitSolution. Returns NULL on any failure
- * so the caller can fall back to GBT. */
-static workbase_t *build_ipc_workbase(void)
-{
-	unsigned char branch[MINING_MAX_MERKLES][32];
-	unsigned char header[80], rev[32], swap[32];
-	mining_block_template *tmpl = NULL;
-	yyjson_mut_val *arr;
-	mining_coinbase cb;
-	workbase_t *wb;
-	int count = 0, i;
-	uint32_t v;
-
-	if (mining_ipc_create_new_block(fdcxpool.btc_template_svc, &tmpl))
-		return NULL;
-	if (mining_ipc_template_header(tmpl, header) ||
-	    mining_ipc_template_coinbase(tmpl, &cb) ||
-	    mining_ipc_template_merkle_path(tmpl, branch, &count) || count > 16) {
-		mining_block_template_destroy(tmpl);
-		return NULL;
-	}
-
-	wb = ckzalloc(sizeof(workbase_t));
-	wb->ckp = &fdcxpool;
-	wb->ipc = true;
-	wb->tmpl = tmpl;
-
-	/* Header-derived fields in fdcxpool's stratum-display format. */
-	memcpy(&v, header, 4);
-	wb->version = v;
-	snprintf(wb->bbversion, 9, "%08x", v);
-	memcpy(&v, header + 68, 4);
-	wb->curtime = v;
-	wb->ntime32 = v;
-	snprintf(wb->ntime, 9, "%08x", v);
-	memcpy(&v, header + 72, 4);
-	snprintf(wb->nbit, 9, "%08x", v);
-
-	/* prevhash: the header carries it in internal byte order; reverse to the
-	 * big-endian form gen_gbtbase() receives from RPC, then word-swap. */
-	for (i = 0; i < 32; i++)
-		rev[i] = header[4 + 31 - i];
-	swap_256(swap, rev);
-	__bin2hex(wb->prevhash, swap, 32);
-
-	/* Coinbase-derived fields. */
-	wb->coinbasevalue = cb.block_reward_remaining;
-	wb->height = (int)cb.lock_time + 1;   /* BIP54: lock_time = height - 1 */
-	wb->flags = strdup("");
-
-	/* Locate the segwit witness commitment among the required outputs and
-	 * extract its 36-byte witnessdata so generate_coinbase() rebuilds the
-	 * identical output. A required output is the commitment when its
-	 * scriptPubKey is OP_RETURN <push 36> aa21a9ed <32 byte hash>, i.e.
-	 * output layout value(8) scriptlen(1) 6a 24 aa 21 a9 ed <hash>, so bytes
-	 * 9..14 are 6a 24 aa 21 a9 ed and the 36-byte witnessdata starts at 11.
-	 * fdcxpool can only represent the commitment in its coinbase, so any other
-	 * required output means the template must be built from getblocktemplate
-	 * instead. */
-	for (i = 0; i < cb.required_outputs_count; i++) {
-		const unsigned char *ro = cb.required_output[i];
-		size_t rl = cb.required_output_len[i];
-
-		if (rl >= 11 + 36 && ro[9] == 0x6a && ro[10] == 0x24 && ro[11] == 0xaa &&
-		    ro[12] == 0x21 && ro[13] == 0xa9 && ro[14] == 0xed) {
-			if (unlikely(wb->insert_witness)) {
-				LOGWARNING("IPC template has multiple witness commitments, using getblocktemplate");
-				clear_workbase(wb);
-				return NULL;
-			}
-			__bin2hex(wb->witnessdata, ro + 11, 36);
-			wb->insert_witness = true;
-		} else {
-			LOGWARNING("IPC template requires an unrepresentable coinbase output, using getblocktemplate");
-			clear_workbase(wb);
-			return NULL;
-		}
-	}
-	/* The witness commitment in the required output was computed over this
-	 * reserved value, and ipc_submit_block can only serialise a 32 byte one.
-	 * Silently leaving it zeroed on a length mismatch would build a block
-	 * that only fails at submit time, on a solve, so fall back to
-	 * getblocktemplate instead. Without a commitment nothing commits to it. */
-	if (likely(cb.witness_len == sizeof(wb->coinbase_witness)))
-		memcpy(wb->coinbase_witness, cb.witness, sizeof(wb->coinbase_witness));
-	else if (wb->insert_witness) {
-		LOGWARNING("IPC template witness reserved value is %zu bytes not %zu, using getblocktemplate",
-			   cb.witness_len, sizeof(wb->coinbase_witness));
-		clear_workbase(wb);
-		return NULL;
-	}
-
-	/* Merkle branch straight from the template — no mempool hashing. */
-	wb->yymerkle_doc = yyjson_mut_doc_new(&ckyyalc);
-	arr = yyjson_mut_arr(wb->yymerkle_doc);
-	yyjson_mut_doc_set_root(wb->yymerkle_doc, arr);
-	wb->merkles = count;
-	for (i = 0; i < count; i++) {
-		memcpy(&wb->merklebin[i][0], branch[i], 32);
-		__bin2hex(&wb->merklehash[i][0], branch[i], 32);
-		yyjson_mut_arr_add_str(wb->yymerkle_doc, arr, &wb->merklehash[i][0]);
-	}
-
-	/* submitSolution reconstructs the block server-side, so no local
-	 * transaction data is required. */
-	wb->txns = 0;
-	wb->txn_hashes = ckzalloc(1);
-
-	LOGINFO("Generated IPC block template for height %d, %d merkles", wb->height, count);
-	return wb;
-}
-#endif
 
 /* This function assumes it will only receive a valid json gbt base template
  * since checking should have been done earlier, and creates the base template
@@ -1744,15 +1621,6 @@ static void block_update(int *prio)
 	int retries = 0;
 	workbase_t *wb = NULL;
 
-#ifdef HAVE_CAPNP
-	/* Prefer the mining IPC interface for block templates when enabled and
-	 * ready, falling back to getblocktemplate below on any failure. */
-	if (fdcxpool.btc_template_svc && mining_ipc_service_ready(fdcxpool.btc_template_svc)) {
-		wb = build_ipc_workbase();
-		if (unlikely(!wb))
-			LOGWARNING("IPC template generation failed, falling back to getblocktemplate");
-	}
-#endif
 	if (!wb) {
 retry:
 		wb = generator_getbase();
@@ -6579,61 +6447,6 @@ downstream_block(sdata_t *sdata, yyjson_mut_doc *val, const int cblen,
 	yyjson_mut_doc_free(block_doc);
 }
 
-#ifdef HAVE_CAPNP
-/* Submit a solved IPC-templated block via the mining interface. The coinbase
- * must be witness-serialised (marker+flag + coinbase witness reserved value);
- * the server reconstructs and validates the full block. Returns true if
- * accepted. */
-static bool ipc_submit_block(const workbase_t *wb, const uchar *data, const char *coinbase,
-			     const int cblen, const uint32_t ntime32)
-{
-	unsigned char *wcb;
-	uint32_t version, nonce;
-	int wl, accepted = 0;
-
-	/* A real coinbase is well over 60 bytes; guard the tx version(4) +
-	 * body(cblen-8) + locktime(4) arithmetic below against a degenerate
-	 * length. */
-	if (unlikely(!wb->tmpl || cblen < 12))
-		return false;
-	memcpy(&version, data, 4);
-	memcpy(&nonce, data + 76, 4);
-
-	/* BIP141 only permits the coinbase to carry a witness when the block
-	 * has a witness commitment; without one the coinbase must be serialised
-	 * legacy or the block is rejected. generate_coinbase only emits the
-	 * commitment when insert_witness is set, so mirror that here instead of
-	 * always segwit-serialising. Any block containing a single segwit
-	 * transaction forces a commitment, so this is only reached on a
-	 * witness-free block, in practice regtest. The coinbase is already in
-	 * legacy form (version || vin || vout || locktime) so submit it as is. */
-	if (unlikely(!wb->insert_witness)) {
-		if (mining_ipc_submit_solution(wb->tmpl, version, ntime32, nonce,
-					       (const unsigned char *)coinbase,
-					       (size_t)cblen, &accepted))
-			accepted = 0;
-		return accepted;
-	}
-
-	wcb = ckalloc(cblen + 40);
-	memcpy(wcb, coinbase, 4);			/* tx version */
-	wl = 4;
-	wcb[wl++] = 0x00; wcb[wl++] = 0x01;		/* segwit marker + flag */
-	memcpy(wcb + wl, coinbase + 4, cblen - 8);	/* inputs + outputs */
-	wl += cblen - 8;
-	wcb[wl++] = 0x01;				/* 1 witness stack item */
-	wcb[wl++] = 0x20;				/* 32 byte reserved value */
-	memcpy(wcb + wl, wb->coinbase_witness, 32);
-	wl += 32;
-	memcpy(wcb + wl, coinbase + cblen - 4, 4);	/* lock time */
-	wl += 4;
-
-	if (mining_ipc_submit_solution(wb->tmpl, version, ntime32, nonce, wcb, wl, &accepted))
-		accepted = 0;
-	free(wcb);
-	return accepted;
-}
-#endif
 
 /* We should already be holding a wb readcount. Needs to be entered with
  * client holding a ref count. */
@@ -6676,15 +6489,6 @@ test_blocksolve(const stratum_instance_t *client, const workbase_t *wb, const uc
 	ts_realtime(&ts_now);
 	sprintf(cdfield, "%lu,%lu", ts_now.tv_sec, ts_now.tv_nsec);
 
-#ifdef HAVE_CAPNP
-	/* IPC blocks are submitted via the mining interface, not by assembling
-	 * the block hex, so just derive the block hash here. */
-	if (wb->ipc) {
-		flip_32(flip32, hash);
-		__bin2hex(blockhash, flip32, 32);
-		gbt_block = NULL;
-	} else
-#endif
 		gbt_block = process_block(wb, coinbase, cblen, data, hash, flip32, blockhash);
 	send_node_block(sdata, client->enonce1, nonce, nonce2, ntime32, version_mask,
 			wb->id, diff, client->id, coinbase, cblen, data);
@@ -6726,11 +6530,6 @@ test_blocksolve(const stratum_instance_t *client, const workbase_t *wb, const uc
 
 	/* Submit block locally after sending it to remote locations avoiding
 	 * the delay of local verification */
-#ifdef HAVE_CAPNP
-	if (wb->ipc)
-		ret = ipc_submit_block(wb, data, coinbase, cblen, ntime32);
-	else
-#endif
 		ret = local_block_submit(gbt_block, flip32, wb->height);
 	if (ret)
 		block_solve(doc);
@@ -9713,98 +9512,6 @@ static void *zmqnotify(void __maybe_unused *arg)
 	return NULL;
 }
 
-#ifdef HAVE_CAPNP
-/* Drive block updates from the bitcoind mining IPC interface, as an
- * alternative to zmqnotify. The Cap'n Proto client is thread affine so the
- * connection is established and used entirely on this thread. Waits for chain
- * tip changes and triggers a work update on each, reconnecting transparently
- * if bitcoind restarts. The blockupdate poll thread remains as a backstop. */
-static void *ipcnotify(void __maybe_unused *arg)
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	mining_ipc_ctx *ctx;
-	mining_tip tip = {};
-	bool healthy = true;
-
-	pthread_detach(pthread_self());
-	rename_proc("ipcnotify");
-
-	/* Connect on this thread, retrying until bitcoind is reachable or a
-	 * shutdown is requested. */
-	while (!(ctx = mining_ipc_connect(fdcxpool.ipcmining))) {
-		if (fdcxpool.shutdown)
-			return NULL;
-		LOGWARNING("Failed to connect to mining IPC %s, retrying in 5s",
-			   fdcxpool.ipcmining);
-		sleep(5);
-	}
-	fdcxpool.btc_mining_ctx = ctx;
-	LOGWARNING("Connected to fdcxd mining IPC %s", fdcxpool.ipcmining);
-
-	/* Establish the initial tip, retrying while mining is not yet ready
-	 * (e.g. the node is still completing initial block download). */
-	while (mining_ipc_get_tip(ctx, &tip)) {
-		if (fdcxpool.shutdown)
-			goto out;
-		mining_ipc_try_obtain_mining(ctx);
-		cksleep_ms(1000);
-	}
-	LOGNOTICE("IPC initial tip %s height %d", tip.hash, tip.height);
-
-	while (!fdcxpool.shutdown) {
-		mining_tip new_tip = {};
-		/* Wait for a tip change. A new block returns immediately; the
-		 * timeout (in seconds) only bounds how often we wake to notice a
-		 * dropped connection or a shutdown request. A short window also
-		 * means we are rarely blocked mid-request, since closing the
-		 * socket while a long waitTipChanged executes wedges bitcoind's
-		 * IPC server. */
-		int rc = mining_ipc_wait_tip_changed(ctx, tip.hash, 5.0, &new_tip);
-
-		if (!rc) {
-			if (memcmp(new_tip.hash, tip.hash, 64)) {
-				update_base(sdata, GEN_PRIORITY);
-				LOGNOTICE("IPC block hash %s height %d", new_tip.hash,
-					  new_tip.height);
-				tip = new_tip;
-			}
-			continue;
-		}
-
-		/* Non-zero means the connection was lost (a benign timeout returns
-		 * the current tip, not an error). Re-obtain a Mining client,
-		 * reconnecting to a restarted bitcoind if necessary. */
-		if (mining_ipc_try_obtain_mining(ctx)) {
-			if (healthy) {
-				LOGWARNING("Lost connection to mining IPC %s, reconnecting",
-					   fdcxpool.ipcmining);
-				healthy = false;
-			}
-			cksleep_ms(1000);
-			continue;
-		}
-		/* Usable again. On recovery from an outage, resync the tip so a
-		 * block found while we were disconnected triggers an update. */
-		if (!healthy) {
-			healthy = true;
-			if (!mining_ipc_get_tip(ctx, &tip))
-				update_base(sdata, GEN_PRIORITY);
-			LOGWARNING("Reconnected to mining IPC %s tip %s height %d",
-				  fdcxpool.ipcmining, tip.hash, tip.height);
-		}
-	}
-out:
-	/* capnp clients are thread affine: disconnect here, on the thread that
-	 * owns the connection, so bitcoind sees an orderly RPC-level shutdown
-	 * (any in-flight request cancelled cleanly) rather than a socket
-	 * abruptly closed by process exit. Clearing btc_mining_ctx signals the
-	 * main thread that teardown is complete. */
-	LOGNOTICE("Disconnecting mining IPC on shutdown");
-	fdcxpool.btc_mining_ctx = NULL;
-	mining_ipc_disconnect(ctx);
-	return NULL;
-}
-#endif
 
 /* Called from the main thread once a shutdown has been signalled (fdcxpool.shutdown
  * set), before the process exits. Waits, bounded, for the ipcnotify thread to
@@ -9915,32 +9622,8 @@ void *stratifier(void *arg)
 
 	mutex_init(&sdata->share_lock);
 	if (!fdcxpool.proxy) {
-#ifdef HAVE_CAPNP
-		/* Prefer the bitcoind mining IPC interface for block
-		 * notifications when a socket is configured and present,
-		 * falling back to ZMQ otherwise. */
-		if (fdcxpool.ipcmining && !access(fdcxpool.ipcmining, F_OK)) {
-			LOGNOTICE("Using fdcxd mining IPC %s for block notifications",
-				  fdcxpool.ipcmining);
-			create_pthread(&pth_zmqnotify, ipcnotify, NULL);
-		} else
-#endif
 			create_pthread(&pth_zmqnotify, zmqnotify, NULL);
 
-#ifdef HAVE_CAPNP
-		/* A valid ipcmining socket always implies IPC template
-		 * generation. The service connection runs its own thread; block
-		 * generation falls back to getblocktemplate when it is not
-		 * ready. */
-		if (fdcxpool.ipcmining && !access(fdcxpool.ipcmining, F_OK)) {
-			fdcxpool.btc_template_svc = mining_ipc_service_connect(fdcxpool.ipcmining);
-			if (fdcxpool.btc_template_svc)
-				LOGNOTICE("Started mining IPC block template service on %s",
-					  fdcxpool.ipcmining);
-			else
-				LOGWARNING("Failed to start mining IPC block template service");
-		}
-#endif
 	}
 
 	fdcxpool.stratifier_ready = true;

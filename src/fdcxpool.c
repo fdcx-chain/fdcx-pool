@@ -1744,10 +1744,8 @@ static void validate_jd_config(void)
 			quit(1, "proxy[%d] has a jds entry but %s is not running as a proxy",
 			     i, fdcxpool.name);
 		}
-#ifndef HAVE_CAPNP
 		quit(1, "proxy[%d] has a jds entry but this build has no mining IPC support "
 		     "(configure could not find capnp-rpc)", i);
-#endif
 		if (!url)
 			quit(1, "proxy[%d] has a jds entry but no url", i);
 		if (!strncasecmp(url, "stratum+tcp://", 14) || !strncasecmp(url, "stratum://", 10)) {
