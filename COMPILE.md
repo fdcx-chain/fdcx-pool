@@ -31,7 +31,7 @@ tree clean:
 ```bash
 cd src/fdcx-pool
 ./autogen.sh                     # autoreconf — run once in the source root
-mkdir -p build && cd build
+cd build                         # tracked empty dir (build/.gitkeep) — no mkdir needed
 ../configure
 make
 ```
@@ -94,8 +94,15 @@ solo mode; point `-c` at a testnet config to run testnet.
 
 ## KAT (recommended before trusting shares)
 
-Verify the pool's PoW shim matches the node byte-for-byte (from the source root, after `make`
-has produced the FDCXHash lib under `build/`):
+Verify the pool's PoW shim matches the node byte-for-byte. It's wired into the test suite —
+from the `build/` dir, after `make`:
+
+```bash
+make check      # runs kat_fdcx_pow (PoW ↔ node) + sha256 correctness; expect PASS
+```
+
+To run the KAT standalone (from the source root, after `make` has produced the FDCXHash lib
+under `build/`):
 
 ```bash
 g++ -std=c++17 -I src -I ../fdcx-hash test/kat_fdcx_pow.cpp src/fdcx_pow.cpp \

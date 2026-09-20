@@ -2,10 +2,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/time.h>
 #include "sha2.h"
-
-#define TEST_ITERATIONS 1000000
 
 void print_buffer_hex(const unsigned char *buffer, size_t size) {
     for (size_t i = 0; i < size; i++) {
@@ -68,9 +65,6 @@ int main(void)
 
 	// Test a random array of 256 bytesa
         {
-		struct timeval start_time, end_time;
-		double elapsed_time;
-
                 unsigned char data[256] = {
                         0x97,0x47,0x6e,0xa0,0x5f,0x7b,0x9c,0x3d,0x2a,0xe1,0xb1,0x0f,0x45,0x4c,0x64,0x86,
                         0x93,0x7f,0x76,0xf7,0x2d,0x79,0x54,0x4a,0x9e,0xf4,0x4e,0xae,0x9c,0xd4,0xf6,0xdc,
@@ -97,16 +91,6 @@ int main(void)
 			0x9a,0xec,0xa4,0x5f,0x80,0xa6,0x0d,0x37
                 };
                 test(data,sizeof(data),expected_output);
-
-		// Do a quick performance test
-		gettimeofday(&start_time, NULL);
-        	for(int x=0;x<TEST_ITERATIONS;x++) {
-			 test(data,sizeof(data),expected_output);
-        	}
-		gettimeofday(&end_time, NULL);
-
-		elapsed_time=(1000000 * end_time.tv_sec + end_time.tv_usec) - (1000000 * start_time.tv_sec + start_time.tv_usec);
-		printf("Elapsed time=%.1fms, Managed to do %.1f SHA256 iterations/s\n",elapsed_time/1000,TEST_ITERATIONS/elapsed_time*1000000);
         }
 
 	printf("All sha256() tests passed.\n");
