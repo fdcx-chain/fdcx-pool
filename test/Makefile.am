@@ -13,6 +13,9 @@ $(FDCXHASH_LIB):
 kat_fdcx_pow_SOURCES = kat_fdcx_pow.cpp $(top_srcdir)/src/fdcx_pow.cpp
 kat_fdcx_pow_CXXFLAGS = -std=c++17
 kat_fdcx_pow_LDADD = $(FDCXHASH_LIB)
+# Automake drops $(...) vars from the auto-computed deps, so name it explicitly — this
+# makes the lib a prerequisite of the program and fires the rule above before linking.
+kat_fdcx_pow_DEPENDENCIES = $(FDCXHASH_LIB)
 
 # sha256 correctness test for the portable sha2.c (still used for merkle/coinbase txids).
 sha256_SOURCES = sha256.c
