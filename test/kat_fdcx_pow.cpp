@@ -12,11 +12,10 @@
  *      32 digest bytes are a LITTLE-ENDIAN integer; ckpool's diff_from_target uses
  *      le256todouble -- also little-endian. So NO byte reversal on the pool side.
  *
- * Build (from src/fdcx-pool/, with fdcx-hash built as usual):
- *   FH=../fdcx-hash
- *   FHBUILD=$FH/build          # or wherever CMake put libfdcxhash.a
- *   g++ -std=c++17 -I src -I $FH test/kat_fdcx_pow.cpp src/fdcx_pow.cpp \
- *       $FHBUILD/libfdcxhash.a -o kat_fdcx_pow && ./kat_fdcx_pow
+ * Build (from src/fdcx-pool/, AFTER a normal `make` has produced the FDCXHash lib
+ * at fdcxhash-build/libFDCXHash.a):
+ *   g++ -std=c++17 -I src -I ../fdcx-hash test/kat_fdcx_pow.cpp src/fdcx_pow.cpp \
+ *       fdcxhash-build/libFDCXHash.a -o kat_fdcx_pow && ./kat_fdcx_pow
  * Exit code 0 = all checks pass.
  */
 #include <cstdint>
