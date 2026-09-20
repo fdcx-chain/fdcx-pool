@@ -4281,14 +4281,18 @@ static void drop_client(sdata_t *sdata, const int64_t id)
 	char_entry_t *entries = NULL;
 	stratum_instance_t *client;
 	char *msg = NULL;
+#ifdef HAVE_SV2
 	bool was_sv2 = false;
+#endif
 
 	LOGINFO("Stratifier asked to drop client %"PRId64, id);
 
 	ck_wlock(&sdata->instance_lock);
 	client = __instance_by_id(sdata, id);
 	if (client) {
+#ifdef HAVE_SV2
 		was_sv2 = client->sv2;
+#endif
 		__disconnect_session(sdata, client);
 		/* If the client is still holding a reference, don't drop them
 		 * now but wait till the reference is dropped */
