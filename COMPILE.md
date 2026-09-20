@@ -23,26 +23,33 @@ sudo apt install build-essential autoconf automake libtool pkg-config \
 
 ## Build
 
+**Out-of-tree build** — keeps binaries under `build/` like the node and miner, and the source
+tree clean:
+
 ```bash
 cd src/fdcx-pool
-./autogen.sh          # autoreconf (needs autoconf/automake/libtool)
-./configure
+./autogen.sh                     # autoreconf — run once in the source root
+mkdir -p build && cd build
+../configure
 make
 ```
 
-`make` is self-contained: it builds `src/fdcx-hash` (out-of-tree CMake → `fdcxhash-build/`)
-and the vendored `libsecp256k1` before linking, no manual step. The configure summary prints
-which optional features (YASM / ZMQ / IPC / SV2) were enabled.
+`make` is self-contained: it builds `src/fdcx-hash` (CMake → `build/fdcxhash-build/`) and the
+vendored `libsecp256k1` (into `build/src/secp256k1/`) before linking, no manual step. The
+configure summary prints which optional features (YASM / ZMQ / IPC / SV2) were enabled.
 
-Binaries: **`src/fdcxpool`** (the pool/stratum server), `src/fdcxmsg` (admin socket client),
-`src/notifier`. `make install` also drops an `fdcxproxy` symlink for proxy mode.
+Binaries land in **`build/src/`**: `fdcxpool` (the pool/stratum server), `fdcxmsg` (admin socket
+client), `notifier`. `make install` also drops an `fdcxproxy` symlink for proxy mode. (A plain
+in-tree `./configure && make` from the source root still works but drops binaries in `src/`.)
 
-To force-disable Stratum V2 even when its deps are present: `./configure --disable-sv2`.
+To force-disable Stratum V2 even when its deps are present: `../configure --disable-sv2`.
 
 ## Configure + run (testnet)
 
+From the `build/` directory:
+
 ```bash
-cp fdcx-testnet.conf my.conf     # keep real creds OUT of git
+cp ../fdcx-testnet.conf my.conf  # keep real creds OUT of git
 # edit my.conf: set fdcxd rpc user/pass + your fdcxaddress (tfdcx… from `fdcx-cli -testnet getnewaddress`)
 ./src/fdcxpool -c my.conf
 ```
@@ -84,14 +91,15 @@ solo mode; point `-c` at a testnet config to run testnet.
 
 ## KAT (recommended before trusting shares)
 
-Verify the pool's PoW shim matches the node byte-for-byte (build cmd in the file header):
+Verify the pool's PoW shim matches the node byte-for-byte (from the source root, after `make`
+has produced the FDCXHash lib under `build/`):
 
 ```bash
 g++ -std=c++17 -I src -I ../fdcx-hash test/kat_fdcx_pow.cpp src/fdcx_pow.cpp \
-    fdcxhash-build/libFDCXHash.a -o kat_fdcx_pow && ./kat_fdcx_pow   # expect "ALL KAT CHECKS PASS"
+    build/fdcxhash-build/libFDCXHash.a -o kat_fdcx_pow && ./kat_fdcx_pow   # expect "ALL KAT CHECKS PASS"
 ```
 
 ## Rebuilding after config/build changes
 
-Editing `configure.ac` or any `Makefile.am` needs a re-run of `./autogen.sh && ./configure`
-before `make` (plain `make` won't pick up autotools changes).
+Editing `configure.ac` or any `Makefile.am` needs a re-run of `./autogen.sh` then
+`../configure` (from `build/`) before `make` — plain `make` won't pick up autotools changes.

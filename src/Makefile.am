@@ -72,11 +72,16 @@ SECP_CONFIG_FLAGS = --enable-module-ellswift --enable-module-schnorrsig \
 	--enable-module-extrakeys --disable-shared --enable-static --with-pic \
 	--disable-benchmark --disable-tests --disable-exhaustive-tests \
 	--disable-ctime-tests --disable-examples
+# VPATH-safe: secp256k1 SOURCE lives in $(top_srcdir); build objects go under
+# $(top_builddir) so an out-of-tree build (mkdir build && cd build && ../configure)
+# keeps the source tree clean and puts binaries under build/.
 $(top_builddir)/src/secp256k1/.libs/libsecp256k1.a:
+	test -x $(top_srcdir)/src/secp256k1/configure || \
+		( cd $(top_srcdir)/src/secp256k1 && ./autogen.sh )
+	$(MKDIR_P) $(top_builddir)/src/secp256k1
 	cd $(top_builddir)/src/secp256k1 && \
 	if test ! -f Makefile; then \
-		test -x ./configure || ./autogen.sh; \
-		./configure $(SECP_CONFIG_FLAGS); \
+		$(abs_top_srcdir)/src/secp256k1/configure $(SECP_CONFIG_FLAGS); \
 	fi && \
 	$(MAKE) $(AM_MAKEFLAGS)
 # Ensure secp is built first without overriding automake's program deps

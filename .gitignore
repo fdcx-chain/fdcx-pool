@@ -32,10 +32,8 @@ config.h
 mkinstalldirs
 
 *.swp
-src/fdcxpool
-src/fdcxmsg
-src/notifier
-src/fdcxproxy
+# out-of-tree build dir — binaries at build/src/, FDCXHash at build/fdcxhash-build/
+/build/
 ltmain.sh
 
 *.m4
