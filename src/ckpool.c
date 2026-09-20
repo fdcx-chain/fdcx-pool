@@ -1723,14 +1723,14 @@ static void parse_config(void)
 		return;
 	}
 	json_conf = yyjson_doc_get_root(doc);
-	arr_val = yyjson_obj_get(json_conf, "btcd");
+	arr_val = yyjson_obj_get(json_conf, "fdcxd");
 	if (arr_val && yyjson_is_arr(arr_val)) {
 		arr_size = yyjson_arr_size(arr_val);
 		if (arr_size)
 			parse_btcds(arr_val, arr_size);
 	}
-	yyjson_obj_get_string(&ckpool.btcaddress, json_conf, "btcaddress");
-	yyjson_obj_get_string(&ckpool.btcsig, json_conf, "btcsig");
+	yyjson_obj_get_string(&ckpool.btcaddress, json_conf, "fdcxaddress");
+	yyjson_obj_get_string(&ckpool.btcsig, json_conf, "fdcxsig");
 	if (ckpool.btcsig && strlen(ckpool.btcsig) > 38) {
 		LOGWARNING("Signature %s too long, truncating to 38 bytes", ckpool.btcsig);
 		ckpool.btcsig[38] = '\0';
@@ -2004,8 +2004,8 @@ static void report_config(void)
 #endif
 	       );
 
-	printf("btcaddress = %s\n", ckpool.btcaddress ? ckpool.btcaddress : "(none)");
-	printf("btcsig = %s\n", ckpool.btcsig ? ckpool.btcsig : "(none)");
+	printf("fdcxaddress = %s\n", ckpool.btcaddress ? ckpool.btcaddress : "(none)");
+	printf("fdcxsig = %s\n", ckpool.btcsig ? ckpool.btcsig : "(none)");
 	printf("donation = %.2f\n", ckpool.donation);
 
 	printf("mindiff = %"PRId64"\n", ckpool.mindiff);
@@ -2030,9 +2030,9 @@ static void report_config(void)
 	printf("logshares = %d\n", ckpool.logshares);
 	printf("zmqblock = %s\n", ckpool.zmqblock);
 
-	printf("btcds = %d\n", ckpool.btcds);
+	printf("fdcxds = %d\n", ckpool.btcds);
 	for (i = 0; i < ckpool.btcds; i++) {
-		printf("btcdurl[%d] = %s notify=%d\n", i,
+		printf("fdcxdurl[%d] = %s notify=%d\n", i,
 		       ckpool.btcdurl[i] ? ckpool.btcdurl[i] : "(null)",
 		       ckpool.btcdnotify ? ckpool.btcdnotify[i] : 0);
 	}
