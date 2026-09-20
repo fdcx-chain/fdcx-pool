@@ -37,6 +37,7 @@
 #include "utlist.h"
 #include "connector.h"
 #include "generator.h"
+#include "fdcx_pow.h"
 #ifdef HAVE_SV2
 #include "sv2_strat.h"
 #include "sv2_jd.h"
@@ -2262,8 +2263,7 @@ share_diff(char *coinbase, const uchar *enonce1bin, const workbase_t *wb, const 
 	data32 = (uint32_t *)data;
 	swap32 = (uint32_t *)swap;
 	flip_80(swap32, data32);
-	sha256(swap, 80, hash1);
-	sha256(hash1, 32, hash);
+	fdcx_pow_hash(swap, hash);
 
 	/* Calculate the diff of the share here */
 	return diff_from_target(hash);
@@ -2553,8 +2553,7 @@ static void submit_node_block(sdata_t *sdata, yyjson_mut_val *val)
 			put_workbase(sdata, wb);
 			goto out;
 		}
-		sha256(swap, 80, hash1);
-		sha256(hash1, 32, hash);
+		fdcx_pow_hash(swap, hash);
 	} else {
 		/* Rebuild the old way if we can if the upstream pool is using
 		 * the old format only */
@@ -6870,8 +6869,7 @@ static double submission_diff(sdata_t *sdata, const stratum_instance_t *client, 
 	data32 = (uint32_t *)data;
 	swap32 = (uint32_t *)swap;
 	flip_80(swap32, data32);
-	sha256(swap, 80, hash1);
-	sha256(hash1, 32, hash);
+	fdcx_pow_hash(swap, hash);
 
 	/* Calculate the diff of the share here */
 	ret = diff_from_target(hash);
@@ -7479,8 +7477,7 @@ bool stratifier_sv2_submit_block_bin(const unsigned char *block, size_t block_le
 	{
 		int i;
 
-		sha256((uchar *)block, 80, hash1);
-		sha256(hash1, 32, hash);
+		fdcx_pow_hash((uchar *)block, hash);
 		for (i = 0; i < 32; i++)
 			swap[i] = hash[31 - i];
 		__bin2hex(blockhash, swap, 32);
@@ -8857,8 +8854,7 @@ static void parse_remote_block(sdata_t *sdata, yyjson_mut_doc *doc, yyjson_mut_v
 			put_remote_workbase(sdata, wb);
 			goto out_add;
 		}
-		sha256(swap, 80, hash1);
-		sha256(hash1, 32, hash);
+		fdcx_pow_hash(swap, hash);
 		gbt_block = process_block(wb, coinbase, cblen, swap, hash, flip32, blockhash);
 		/* Note nodes use jobid of the mapped_id instead of workinfoid */
 		yyjson_mut_obj_put(val, yyjson_mut_str(doc, "jobid"), yyjson_mut_sint(doc, wb->mapped_id));

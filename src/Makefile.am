@@ -1,6 +1,6 @@
 
 ACLOCAL_AMFLAGS = -I m4
-AM_CPPFLAGS =
+AM_CPPFLAGS = -I$(top_srcdir)/../fdcx-hash
 
 if HAVE_CAPNP
 AM_CPPFLAGS += @CAPNP_CFLAGS@ -I$(top_srcdir)/ipc/mining
@@ -37,8 +37,19 @@ libckpool_a_LIBADD = $(native_objs)
 
 bin_PROGRAMS = ckpool ckpmsg notifier
 ckpool_SOURCES = ckpool.c generator.c bitcoin.c stratifier.c connector.c \
-		 yyjson.c yyjson_util.c
+		 yyjson.c yyjson_util.c fdcx_pow.cpp fdcx_pow.h
 ckpool_LDADD = libckpool.a @LIBS@ @CAPNP_LIBS@ @SV2_LIBS@
+
+# FDCXHash (PoW): build src/fdcx-hash as a static lib via its own CMake and link it.
+# Single source of truth with the node (no vendored copy). Out-of-tree CMake build dir,
+# so nothing is written into the node's fdcx-hash tree. Requires cmake at build time.
+FDCXHASH_BUILD = $(top_builddir)/fdcxhash-build
+FDCXHASH_LIB = $(FDCXHASH_BUILD)/libFDCXHash.a
+ckpool_LDADD += $(FDCXHASH_LIB)
+$(FDCXHASH_LIB):
+	cmake -S $(top_srcdir)/../fdcx-hash -B $(FDCXHASH_BUILD) -DCMAKE_BUILD_TYPE=Release
+	cmake --build $(FDCXHASH_BUILD) --target FDCXHash
+$(ckpool_OBJECTS) $(ckpool_LINK): $(FDCXHASH_LIB)
 
 if HAVE_CAPNP
 ckpool_SOURCES += $(top_srcdir)/ipc/mining/mining_ipc.cpp \
