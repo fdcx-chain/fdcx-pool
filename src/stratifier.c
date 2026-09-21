@@ -52,9 +52,6 @@ struct pool_stats {
 	int users;
 	int disconnected;
 
-	int remote_workers;
-	int remote_users;
-
 	/* Absolute shares stats */
 	int64_t unaccounted_shares;
 	int64_t accounted_shares;
@@ -150,7 +147,6 @@ struct user_instance {
 	worker_instance_t *worker_instances;
 
 	int workers;
-	int remote_workers;
 	char txnbin[48];
 	int txnlen;
 	struct userwb *userwbs; /* Protected by instance lock */
@@ -2663,7 +2659,7 @@ static void get_poolstats(sdata_t *sdata, int *sockd)
 	mutex_lock(&sdata->stats_lock);
 	doc = yyjson_mut_pack("{sI,sI,si,si,si,sI,sf,sf,sf,sf,sI,sI,sf,sf,sf,sf,sf,sf,sf}",
 		   "start", stats->start_time.tv_sec, "update", stats->last_update.tv_sec,
-	    "workers", stats->workers + stats->remote_workers, "users", stats->users + stats->remote_users,
+	    "workers", stats->workers, "users", stats->users,
 	    "disconnected", stats->disconnected,
 	    "shares", stats->accounted_shares, "sps1", stats->sps1, "sps5", stats->sps5,
 	    "sps15", stats->sps15, "sps60", stats->sps60, "accepted", stats->accounted_diff_shares,
@@ -5246,7 +5242,7 @@ static void *statsupdate(void __maybe_unused *arg)
 			per_tdiff, percent;
 		char suffix1[16], suffix5[16], suffix15[16], suffix60[16];
 		char suffix360[16], suffix1440[16], suffix10080[16];
-		int remote_users = 0, remote_workers = 0, idle_workers = 0;
+		int idle_workers = 0;
 		log_entry_t *log_entries = NULL;
 		char_entry_t *char_list = NULL;
 		stratum_instance_t *client;
@@ -5355,22 +5351,12 @@ static void *statsupdate(void __maybe_unused *arg)
 				"hashrate1d", suffix1440,
 				"hashrate7d", suffix10080,
 			        "lastshare", user->last_share.tv_sec,
-				"workers", user->workers + user->remote_workers,
+				"workers", user->workers,
 				"shares", user->shares,
 				"bestshare", user->best_diff,
 				"bestever", user->best_ever,
 				"authorised", user->auth_time);
 			root = yyjson_mut_doc_get_root(doc);
-
-			if (user->remote_workers) {
-				remote_workers += user->remote_workers;
-				/* Reset the remote_workers count once per minute */
-				user->remote_workers = 0;
-				/* We check this unlocked but transiently
-				 * wrong is harmless */
-				if (!user->workers)
-					remote_users++;
-			}
 
 			s = yyjson_mut_write(doc, 0, NULL);
 			ASPRINTF(&sp, "User %s:%s", user->username, s);
@@ -5434,13 +5420,6 @@ static void *statsupdate(void __maybe_unused *arg)
 			yyjson_mut_doc_free(doc);
 		}
 
-		if (remote_workers) {
-			mutex_lock(&sdata->stats_lock);
-			stats->remote_workers = remote_workers;
-			stats->remote_users = remote_users;
-			mutex_unlock(&sdata->stats_lock);
-		}
-
 		/* Dump log entries out of instance_lock */
 		dump_log_entries(&log_entries);
 		notice_msg_entries(&char_list);
@@ -5478,8 +5457,8 @@ static void *statsupdate(void __maybe_unused *arg)
 		doc = yyjson_mut_pack("{sI,sI,si,si,si,si}",
 			"runtime", diff.tv_sec,
 			"lastupdate", now.tv_sec,
-			"Users", stats->users + stats->remote_users,
-			"Workers", stats->workers + stats->remote_workers,
+			"Users", stats->users,
+			"Workers", stats->workers,
 			"Idle", idle_workers,
 			"Disconnected", stats->disconnected);
 		s = yyjson_mut_write(doc, 0, NULL);
@@ -5573,11 +5552,6 @@ out_status:
 			mutex_unlock(&sdata->stats_lock);
 		}
 
-		/* Reset remote workers every minute since we measure it once
-		 * every minute only. */
-		mutex_lock(&sdata->stats_lock);
-		stats->remote_workers = stats->remote_users = 0;
-		mutex_unlock(&sdata->stats_lock);
 	}
 
 	return NULL;
@@ -5714,12 +5688,12 @@ void *throbber(void __maybe_unused *arg)
 			double bdiff = sdiff / wb->network_diff * 100;
 
 			fprintf(stdout, "\33[2K\r%s %c %sH/s  %.1f SPS  %d users  %d workers  %.0f shares  %.1f%% diff",
-				stamp, ch, hashrate, stats->sps1, stats->users + stats->remote_users,
-				stats->workers + stats->remote_workers, sdiff, bdiff);
+				stamp, ch, hashrate, stats->sps1, stats->users,
+				stats->workers, sdiff, bdiff);
 		} else {
 			fprintf(stdout, "\33[2K\r%s %c %sH/s  %.1f SPS  %d users  %d workers  %.0f shares",
-				stamp, ch, hashrate, stats->sps1, stats->users + stats->remote_users,
-				stats->workers + stats->remote_workers, sdiff);
+				stamp, ch, hashrate, stats->sps1, stats->users,
+				stats->workers, sdiff);
 		}
 		fflush(stdout);
 	}
