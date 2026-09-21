@@ -1384,25 +1384,6 @@ static void parse_btcds(yyjson_val *arr_val, const int arr_size)
 	}
 }
 
-static void parse_proxies(yyjson_val *arr_val, const int arr_size)
-{
-	yyjson_val *val;
-	int i;
-
-	fdcxpool.proxies = arr_size;
-	fdcxpool.proxyurl = ckzalloc(sizeof(char *) * arr_size);
-	fdcxpool.proxyauth = ckzalloc(sizeof(char *) * arr_size);
-	fdcxpool.proxypass = ckzalloc(sizeof(char *) * arr_size);
-	fdcxpool.proxyjds = ckzalloc(sizeof(char *) * arr_size);
-	for (i = 0; i < arr_size; i++) {
-		val = yyjson_arr_get(arr_val, i);
-		json_get_configstring(&fdcxpool.proxyurl[i], val, "url");
-		json_get_configstring(&fdcxpool.proxyauth[i], val, "auth");
-		if (!yyjson_obj_get_string(&fdcxpool.proxypass[i], val, "pass"))
-			fdcxpool.proxypass[i] = strdup("");
-		yyjson_obj_get_string(&fdcxpool.proxyjds[i], val, "jds");
-	}
-}
 
 /* Grow bool parallel arrays to new_n, zero-filling any new slots. */
 static bool *grow_bools(bool *old, int old_n, int new_n)
@@ -1451,75 +1432,7 @@ out:
 
 /* Append an array of extra URLs to serverurl[], growing all the parallel
  * per-server flag arrays, and set the flag array *flags for each new entry. */
-static void parse_extra_serverurls(yyjson_val *arr_val, const char *name, bool **flags,
-				   int *count)
-{
-	int arr_size, i, j, total_urls;
 
-	if (!arr_val)
-		return;
-	if (!yyjson_is_arr(arr_val)) {
-		LOGWARNING("Unable to parse %s entries as an array", name);
-		return;
-	}
-	arr_size = yyjson_arr_size(arr_val);
-	if (!arr_size) {
-		LOGWARNING("%s array empty", name);
-		return;
-	}
-	total_urls = fdcxpool.serverurls + arr_size;
-	fdcxpool.serverurl = realloc(fdcxpool.serverurl, sizeof(char *) * total_urls);
-	fdcxpool.server_highdiff = grow_bools(fdcxpool.server_highdiff, fdcxpool.serverurls, total_urls);
-	fdcxpool.nodeserver = grow_bools(fdcxpool.nodeserver, fdcxpool.serverurls, total_urls);
-	fdcxpool.trusted = grow_bools(fdcxpool.trusted, fdcxpool.serverurls, total_urls);
-	fdcxpool.passthroughserver = grow_bools(fdcxpool.passthroughserver, fdcxpool.serverurls, total_urls);
-	for (i = 0, j = fdcxpool.serverurls; j < total_urls; i++, j++) {
-		yyjson_val *val = yyjson_arr_get(arr_val, i);
-
-		if (!_yyjson_get_string(&fdcxpool.serverurl[j], val, name))
-			LOGWARNING("Invalid %s entry number %d", name, i);
-		(*flags)[j] = true;
-		if (count)
-			(*count)++;
-	}
-	fdcxpool.serverurls = total_urls;
-}
-
-static bool parse_redirecturls(yyjson_val *arr_val)
-{
-	bool ret = false;
-	int arr_size, i;
-	char *redirecturl, url[INET6_ADDRSTRLEN], port[8];
-	redirecturl = alloca(INET6_ADDRSTRLEN);
-
-	if (!arr_val)
-		goto out;
-	if (!yyjson_is_arr(arr_val)) {
-		LOGNOTICE("Unable to parse redirecturl entries as an array");
-		goto out;
-	}
-	arr_size = yyjson_arr_size(arr_val);
-	if (!arr_size) {
-		LOGWARNING("redirecturl array empty");
-		goto out;
-	}
-	fdcxpool.redirecturls = arr_size;
-	fdcxpool.redirecturl = ckalloc(sizeof(char *) * arr_size);
-	fdcxpool.redirectport = ckalloc(sizeof(char *) * arr_size);
-	for (i = 0; i < arr_size; i++) {
-		yyjson_val *val = yyjson_arr_get(arr_val, i);
-
-		strncpy(redirecturl, yyjson_get_str(val), INET6_ADDRSTRLEN - 1);
-		/* See that the url properly resolves */
-		if (!url_from_serverurl(redirecturl, url, port))
-			quit(1, "Invalid redirecturl entry %d %s", i, redirecturl);
-		fdcxpool.redirecturl[i] = strdup(strsep(&redirecturl, ":"));
-		fdcxpool.redirectport[i] = strdup(port);
-	}
-	ret = true;
-out:
-	return ret;
-}
 
 
 static void parse_config(void)
@@ -1580,14 +1493,6 @@ static void parse_config(void)
 			fdcxpool.passthroughserver = ckzalloc(sizeof(bool));
 		}
 	}
-	arr_val = yyjson_obj_get(json_conf, "nodeserver");
-	parse_extra_serverurls(arr_val, "nodeserver", &fdcxpool.nodeserver, &fdcxpool.nodeservers);
-	arr_val = yyjson_obj_get(json_conf, "trusted");
-	parse_extra_serverurls(arr_val, "trusted", &fdcxpool.trusted, NULL);
-	arr_val = yyjson_obj_get(json_conf, "passthroughserver");
-	parse_extra_serverurls(arr_val, "passthroughserver", &fdcxpool.passthroughserver,
-			       &fdcxpool.passthroughservers);
-	yyjson_obj_get_string(&fdcxpool.upstream, json_conf, "upstream");
 	yyjson_obj_get_int64(&fdcxpool.mindiff, json_conf, "mindiff");
 	yyjson_obj_get_int64(&fdcxpool.startdiff, json_conf, "startdiff");
 	yyjson_obj_get_int64(&fdcxpool.highdiff, json_conf, "highdiff");
@@ -1604,17 +1509,7 @@ static void parse_config(void)
 		fdcxpool.donation = 0;
 	else if (fdcxpool.donation > 99.9)
 		fdcxpool.donation = 99.9;
-	arr_val = yyjson_obj_get(json_conf, "proxy");
-	if (arr_val && yyjson_is_arr(arr_val)) {
-		arr_size = yyjson_arr_size(arr_val);
-		if (arr_size)
-			parse_proxies(arr_val, arr_size);
-	}
-	arr_val = yyjson_obj_get(json_conf, "redirecturl");
-	if (arr_val)
-		parse_redirecturls(arr_val);
 	yyjson_obj_get_string(&fdcxpool.zmqblock, json_conf, "zmqblock");
-	yyjson_obj_get_string(&fdcxpool.ipcmining, json_conf, "ipcmining");
 
 	yyjson_doc_free(doc);
 }
@@ -1717,16 +1612,9 @@ static void report_config(void)
 {
 	int i;
 
-	printf("mode = %s\n", fdcxpool.proxy ? (fdcxpool.userproxy ? "userproxy" :
-		fdcxpool.passthrough ? (fdcxpool.node ? "node" : "passthrough") :
-		fdcxpool.redirector ? "redirector" : "proxy") :
-		fdcxpool.btcsolo ? "btcsolo" : "pool");
+	printf("mode = %s\n", fdcxpool.btcsolo ? "btcsolo" : "pool");
 	printf("name = %s\n", fdcxpool.name);
 	printf("config = %s\n", fdcxpool.config ? fdcxpool.config : "(none)");
-	printf("trusted_remote = %d\n", fdcxpool.remote);
-	printf("sv2_compiled = %d\n",
-	       0
-	       );
 
 	printf("fdcxaddress = %s\n", fdcxpool.btcaddress ? fdcxpool.btcaddress : "(none)");
 	printf("fdcxsig = %s\n", fdcxpool.btcsig ? fdcxpool.btcsig : "(none)");
@@ -1775,24 +1663,10 @@ static void report_config(void)
 		highdiff = fdcxpool.server_highdiff && fdcxpool.server_highdiff[i];
 		if (port_from_serverurl(fdcxpool.serverurl[i]) > 4000)
 			highdiff = true;
-		printf("serverurl[%d] = %s type=%s highdiff=%d node=%d trusted=%d passthrough=%d\n", i,
+		printf("serverurl[%d] = %s type=%s highdiff=%d\n", i,
 		       fdcxpool.serverurl[i] ? fdcxpool.serverurl[i] : "(null)", kind,
-		       highdiff,
-		       fdcxpool.nodeserver ? fdcxpool.nodeserver[i] : 0,
-		       fdcxpool.trusted ? fdcxpool.trusted[i] : 0,
-		       fdcxpool.passthroughserver ? fdcxpool.passthroughserver[i] : 0);
+		       highdiff);
 	}
-	printf("upstream = %s\n", fdcxpool.upstream ? fdcxpool.upstream : "(none)");
-	printf("ipcmining = %s\n", fdcxpool.ipcmining ? fdcxpool.ipcmining : "(none)");
-	printf("proxies = %d\n", fdcxpool.proxies);
-	for (i = 0; i < fdcxpool.proxies; i++) {
-		printf("proxyurl[%d] = %s jds=%s\n", i, fdcxpool.proxyurl[i],
-		       fdcxpool.proxyjds && fdcxpool.proxyjds[i] ? fdcxpool.proxyjds[i] : "(none)");
-	}
-	printf("redirecturls = %d\n", fdcxpool.redirecturls);
-	for (i = 0; i < fdcxpool.redirecturls; i++)
-		printf("redirecturl[%d] = %s:%s\n", i, fdcxpool.redirecturl[i],
-		       fdcxpool.redirectport[i]);
 }
 
 int main(int argc, char **argv)

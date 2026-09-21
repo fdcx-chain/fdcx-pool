@@ -1140,11 +1140,6 @@ static bool add_txn(sdata_t *sdata, txntable_t **txns, const char *hash,
 	bool found = false;
 	txntable_t *txn;
 
-	/* Don't waste our time with a transaction hashlist if we don't have
-	 * any trusted or node servers configured */
-	if (!fdcxpool.trusted && !fdcxpool.nodeserver)
-		return found;
-
 	/* Look for transactions we already know about and increment their
 	 * refcount if we're still using them. */
 	ck_wlock(&sdata->txn_lock);
@@ -1190,17 +1185,6 @@ static bool add_txn(sdata_t *sdata, txntable_t **txns, const char *hash,
 	HASH_ADD_STR(*txns, hash, txn);
 
 	return true;
-}
-
-
-static void submit_transaction_array(yyjson_mut_val *arr)
-{
-	yyjson_mut_val *arr_val;
-	yyjson_mut_arr_iter iter;
-
-	yyjson_mut_arr_iter_init(arr, &iter);
-	while ((arr_val = yyjson_mut_arr_iter_next(&iter)) != NULL)
-		submit_transaction(yyjson_mut_get_str(arr_val));
 }
 
 static void clear_txn(txntable_t *txn)
@@ -1258,12 +1242,6 @@ static void update_txns(sdata_t *sdata, txntable_t *txns, bool local)
 	}
 	ck_wunlock(&sdata->txn_lock);
 
-	/* Submit transactions to bitcoind again when we're purging them in
-	 * case they've been removed from its mempool as well and we need them
-	 * again in the future for a remote workinfo that hasn't forgotten
-	 * about them. */
-	if (purged && fdcxpool.nodeservers)
-		submit_transaction_array(purged_txns);
 	yyjson_mut_doc_free(doc);
 
 	if (added || purged) {
