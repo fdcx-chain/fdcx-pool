@@ -667,10 +667,7 @@ static bool client_pre_session_expired(const client_instance_t *client,
 /* Reap sockets that connected but have never become a real session.
  * A stratum_instance_t is only created once a whole message reaches the
  * stratifier, so these are invisible to the stratifier's unauthorised client
- * reaper while still holding an fd and a maxclients slot - and for SV2, a slot
- * in the global handshake inflight limit, which dropping the client releases
- * via sv2_conn_free. SV2 is three-phase: Noise (10s from accept),
- * SetupConnection (60s from accept), then channel/token (60s from Success). */
+ * reaper while still holding an fd and a maxclients slot. */
 static void reap_idle_clients(cdata_t *cdata)
 {
 	int64_t ids[IDLE_REAP_BATCH];
