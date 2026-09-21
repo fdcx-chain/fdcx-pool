@@ -175,11 +175,7 @@ struct fdcxpool_instance {
 	int64_t maxsendqueue;
 	/* Maximum distinct users to create from authorisations, 0 to disable */
 	int maxusers;
-	/* Maximum concurrent subclient instances one passthrough, node or
-	 * trusted remote parent may create, 0 to disable */
-	int maxsubclients;
-	/* Honour client.reconnect requests from the upstream pool (proxy mode).
-	 * Defaults to true; set false to refuse all upstream redirects. */
+	/* Honour client.reconnect requests. Defaults to true. */
 	bool reconnect;
 
 	/* API message queue */
@@ -390,12 +386,5 @@ static inline void send_api_yyresponse(yyjson_mut_doc *doc, const int __maybe_un
 	if (doc)
 		yyjson_mut_doc_free(doc);
 };
-
-/* Subclients have client_ids in the high bits. Returns the value of the parent
- * client if one exists. */
-static inline int64_t subclient(const int64_t client_id)
-{
-	return (client_id >> 32);
-}
 
 #endif /* FDCXPOOL_H */

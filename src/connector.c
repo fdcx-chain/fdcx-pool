@@ -237,7 +237,7 @@ static void recycle_client(cdata_t *cdata, client_instance_t *client)
 	ck_wunlock(&cdata->lock);
 }
 
-/* Allows the stratifier to get a unique local virtualid for subclients */
+/* Allocate a unique local client id for the stratifier. */
 int64_t connector_newclientid(void)
 {
 	int64_t ret;

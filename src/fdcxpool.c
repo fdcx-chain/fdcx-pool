@@ -1495,7 +1495,6 @@ static void parse_config(void)
 	yyjson_obj_get_int(&fdcxpool.maxclients, json_conf, "maxclients");
 	yyjson_obj_get_int64(&fdcxpool.maxsendqueue, json_conf, "maxsendqueue");
 	yyjson_obj_get_int(&fdcxpool.maxusers, json_conf, "maxusers");
-	yyjson_obj_get_int(&fdcxpool.maxsubclients, json_conf, "maxsubclients");
 	yyjson_obj_get_bool(&fdcxpool.reconnect, json_conf, "reconnect");
 	yyjson_obj_get_double(&fdcxpool.donation, json_conf, "donation");
 	/* Avoid dust-sized donations */
@@ -1627,7 +1626,6 @@ static void report_config(void)
 	printf("maxclients = %d\n", fdcxpool.maxclients);
 	printf("maxsendqueue = %"PRId64"\n", fdcxpool.maxsendqueue);
 	printf("maxusers = %d\n", fdcxpool.maxusers);
-	printf("maxsubclients = %d\n", fdcxpool.maxsubclients);
 	printf("reconnect = %s\n", fdcxpool.reconnect ? "true" : "false");
 
 	printf("logdir = %s\n", fdcxpool.logdir);
@@ -1820,13 +1818,6 @@ int main(int argc, char **argv)
 		quit(0, "Invalid nonce2length %d specified, must be 2~8", fdcxpool.nonce2length);
 	if (!fdcxpool.update_interval)
 		fdcxpool.update_interval = 30;
-	/* Unlike maxclients, subclient instances are created directly from
-	 * remotely supplied ids with no socket of their own to limit them, so
-	 * this is bounded by default. A negative value disables the limit. */
-	if (!fdcxpool.maxsubclients)
-		fdcxpool.maxsubclients = 65536;
-	else if (fdcxpool.maxsubclients < 0)
-		fdcxpool.maxsubclients = 0;
 	if (!fdcxpool.mindiff)
 		fdcxpool.mindiff = 1;
 	/* Modern default; match shipped example confs. Override with "startdiff". */

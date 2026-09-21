@@ -216,22 +216,13 @@ struct stratum_instance {
 	UT_hash_handle hh;
 	int64_t id;
 
-	/* Virtualid used as unique local id for passthrough clients */
-	int64_t virtualid;
-
 	stratum_instance_t *recycled_next;
 	stratum_instance_t *recycled_prev;
 
 	stratum_instance_t *user_next;
 	stratum_instance_t *user_prev;
 
-	stratum_instance_t *node_next;
-	stratum_instance_t *node_prev;
-
-	stratum_instance_t *remote_next;
-	stratum_instance_t *remote_prev;
-
-	/* Descriptive of ID number and passthrough if any */
+	/* Descriptive of ID number */
 	char identity[128];
 
 	/* Reference count for when this instance is used outside of the
@@ -265,7 +256,6 @@ struct stratum_instance {
 	time_t start_time;
 
 	char address[INET6_ADDRSTRLEN];
-	bool node; /* Is this a mining node */
 	bool subscribed;
 	bool authorising; /* In progress, protected by instance_lock */
 	bool authorised;
@@ -274,8 +264,6 @@ struct stratum_instance {
 	int reject;	/* Indicator that this client is having a run of rejects
 			 * or other problem and should be dropped lazily if
 			 * this is set to 2 */
-
-	int latency; /* Latency when on a mining node */
 
 	bool reconnect; /* This client really needs to reconnect */
 	time_t reconnect_request; /* The time we sent a reconnect message */
@@ -299,19 +287,6 @@ struct stratum_instance {
 	double best_diff; /* Best share found by this instance */
 
 	sdata_t *sdata; /* Which sdata this client is bound to */
-
-	bool trusted; /* Is this a trusted remote server */
-	bool remote; /* Is this a remote client on a trusted remote server */
-
-	/* Subclient accounting, used only on a passthrough, node or trusted
-	 * parent. Every id such a parent relays is chosen by the remote end
-	 * and creates an instance of its own here, so both the number that
-	 * may exist and the rate they may appear at are bounded. */
-	int subclients; /* Live subclient instances under this parent */
-	double subclient_tokens; /* Token bucket for new subclient creation */
-	tv_t last_subclient; /* Last time the token bucket was refilled */
-	time_t subclient_warned; /* Last time refusals were logged */
-	int64_t subclient_refused; /* Refusals since they were last logged */
 };
 
 struct share {
@@ -429,8 +404,6 @@ struct stratifier_data {
 
 	stratum_instance_t *stratum_instances;
 	stratum_instance_t *recycled_instances;
-	stratum_instance_t *node_instances;
-	stratum_instance_t *remote_instances;
 
 	int64_t stratum_generated;
 	int64_t disconnected_generated;
@@ -866,11 +839,6 @@ static void ssend_bulk_prepend(sdata_t *sdata, ckmsg_t *bulk_send, const int mes
 	pthread_cond_signal(ssends->cond);
 	mutex_unlock(ssends->lock);
 }
-
-/* Send a yyjson doc msg to an upstream trusted remote server */
-
-/* Upstream a yyjson doc msgtype, duplicating the doc */
-
 
 static yyjson_mut_doc *generate_workinfo(const workbase_t *wb, const char *func)
 {
@@ -1685,15 +1653,12 @@ static void __disconnect_session(sdata_t *sdata, const stratum_instance_t *clien
 	sdata->disconnected_generated++;
 }
 
-static void __dec_subclients(sdata_t *sdata, const stratum_instance_t *client);
-
 /* Removes a client instance we know is on the stratum_instances list and from
  * the user client list if it's been placed on it */
 static void __del_client(sdata_t *sdata, stratum_instance_t *client)
 {
 	user_instance_t *user = client->user_instance;
 
-	__dec_subclients(sdata, client);
 	HASH_DEL(sdata->stratum_instances, client);
 	if (user) {
 		DL_DELETE2(user->clients, client, user_prev, user_next );
@@ -1772,24 +1737,6 @@ static stratum_instance_t *__instance_by_id(sdata_t *sdata, const int64_t id)
 	return client;
 }
 
-/* Enter with instance_lock held. A subclient instance is accounted for on the
- * parent that created it so remove it from that count when it goes. The parent
- * may already have gone, in which case there is nothing left to decrement. */
-static void __dec_subclients(sdata_t *sdata, const stratum_instance_t *client)
-{
-	stratum_instance_t *parent;
-	int64_t pass_id;
-
-	pass_id = subclient(client->id);
-	if (likely(!pass_id))
-		return;
-	parent = __instance_by_id(sdata, pass_id);
-	if (!parent)
-		return;
-	if (likely(parent->subclients > 0))
-		parent->subclients--;
-}
-
 static stratum_instance_t *instance_by_id(sdata_t *sdata, const int64_t id)
 {
 	stratum_instance_t *client;
@@ -1827,40 +1774,9 @@ static inline stratum_instance_t *ref_instance_by_id(sdata_t *sdata, const int64
 	return client;
 }
 
-/* Enter with write instance_lock held. The subclients of a passthrough, node or
- * trusted parent have no connection of their own so nothing will ever tell us
- * they have gone once their parent has. Drop them with it instead of leaving
- * them to be reaped one minute later. */
-static int __drop_subclients(sdata_t *sdata, const stratum_instance_t *parent)
-{
-	stratum_instance_t *client, *tmp;
-	const int64_t parent_id = parent->id;
-	int dropped = 0;
-
-	HASH_ITER(hh, sdata->stratum_instances, client, tmp) {
-		if (subclient(client->id) != parent_id)
-			continue;
-		if (!client->ref) {
-			__del_client(sdata, client);
-			__kill_instance(sdata, client);
-		} else
-			client->dropped = true;
-		dropped++;
-	}
-	return dropped;
-}
-
 static void __drop_client(sdata_t *sdata, stratum_instance_t *client, bool lazily, char **msg)
 {
 	user_instance_t *user = client->user_instance;
-	int subclients = 0;
-
-	if (unlikely(client->subclients))
-		subclients = __drop_subclients(sdata, client);
-	if (unlikely(client->node))
-		DL_DELETE2(sdata->node_instances, client, node_prev, node_next);
-	else if (unlikely(client->trusted))
-		DL_DELETE2(sdata->remote_instances, client, remote_prev, remote_next);
 
 	if (client->workername) {
 		if (user) {
@@ -1877,9 +1793,6 @@ static void __drop_client(sdata_t *sdata, stratum_instance_t *client, bool lazil
 				 client->identity, client->address, client->workername,
 				 lazily ? "lazily" : "");
 		}
-	} else if (unlikely(subclients)) {
-		ASPRINTF(msg, "Dropped %s %s with %d subclients %s", client->identity,
-			 client->address, subclients, lazily ? "lazily" : "");
 	} else {
 		/* Workerless client. Too noisy to log them all */
 	}
@@ -1941,7 +1854,6 @@ static stratum_instance_t *__stratum_add_instance(int64_t id, const char *addres
 {
 	stratum_instance_t *client, *old_client;
 	sdata_t *sdata = fdcxpool.sdata;
-	int64_t pass_id;
 
 	client = __recruit_stratum_instance(sdata);
 	ck_wunlock(&sdata->instance_lock);
@@ -1965,31 +1877,8 @@ static stratum_instance_t *__stratum_add_instance(int64_t id, const char *addres
 			client->diff = client->old_diff = client->suggest_diff;
 	}
 	tv_time(&client->ldc);
-	/* Points to ckp sdata in fdcxpool mode, but is changed later in proxy
-	 * mode . */
 	client->sdata = sdata;
-	if ((pass_id = subclient(id))) {
-		stratum_instance_t *remote = instance_by_id(sdata, pass_id);
-
-		id &= 0xffffffffll;
-		if (remote && remote->node) {
-			client->latency = remote->latency;
-			LOGINFO("Client %s inherited node latency of %d",
-				client->identity, client->latency);
-			sprintf(client->identity, "node:%"PRId64" subclient:%"PRId64,
-				pass_id, id);
-		} else if (remote && remote->trusted) {
-			sprintf(client->identity, "remote:%"PRId64" subclient:%"PRId64,
-				pass_id, id);
-		} else { /* remote->passthrough remaining */
-			sprintf(client->identity, "passthrough:%"PRId64" subclient:%"PRId64,
-				pass_id, id);
-		}
-		client->virtualid = connector_newclientid();
-	} else {
-		sprintf(client->identity, "%"PRId64, id);
-		client->virtualid = id;
-	}
+	sprintf(client->identity, "%"PRId64, id);
 
 	ck_wlock(&sdata->instance_lock);
 	/* The lock is dropped above so another receive thread may have created
@@ -1998,7 +1887,6 @@ static stratum_instance_t *__stratum_add_instance(int64_t id, const char *addres
 	 * to its parent, so discard ours and use theirs. */
 	old_client = __instance_by_id(sdata, client->id);
 	if (unlikely(old_client)) {
-		__dec_subclients(sdata, client);
 		__kill_instance(sdata, client);
 		return old_client;
 	}
@@ -2036,31 +1924,6 @@ static inline bool client_active(stratum_instance_t *client)
 }
 
 
-/* Rate at which a parent may create new subclients, and the burst of them it
- * may create at once after a period of not doing so. A large passthrough
- * reconnecting every miner behind it at once is a legitimate burst, so these
- * are set well above that and only catch sustained churn, with maxsubclients
- * bounding how many may be live at any one time. */
-#define SUBCLIENT_RATE 1000.0
-#define SUBCLIENT_BURST 10000.0
-
-/* Only messages that legitimately begin a mining session may create an
- * instance for a subclient id we have not seen before. Anything else from an
- * unknown id would have been discarded by parse_method as unsubscribed
- * anyway, so refusing to create for it costs a working miner nothing. */
-static bool subclient_creates(const char *method)
-{
-	if (unlikely(!method))
-		return false;
-	/* mining.auth matches mining.authorize, which broken clients send
-	 * before subscribing and which parse_method tolerates. */
-	return (cmdmatch(method, "mining.subscribe") || cmdmatch(method, "mining.configure") ||
-		cmdmatch(method, "mining.auth"));
-}
-
-/* Addresses of subclients are supplied by their parent passthrough rather than
- * generated by our own connector, so they are remote input and must be
- * validated before being stored and logged. */
 static bool valid_ip_address(const char *address)
 {
 	struct in6_addr addr;
@@ -2069,88 +1932,6 @@ static bool valid_ip_address(const char *address)
 		return false;
 	return (inet_pton(AF_INET, address, &addr) == 1 ||
 		inet_pton(AF_INET6, address, &addr) == 1);
-}
-
-/* Filled in by __subclient_create_ok for the caller to act on and log once it
- * has dropped the instance_lock. */
-struct subclient_refusal {
-	const char *reason;
-	char identity[128]; /* Identity of the parent, not the subclient */
-	int64_t refused; /* Refusals by this parent since last logged */
-	int subclients; /* Live subclients of this parent */
-	bool warn; /* Refusal is abusive rather than merely out of order */
-	bool drop; /* Tell the parent to terminate this subclient */
-};
-
-typedef struct subclient_refusal subclient_refusal_t;
-
-/* Enter and exit with the write instance_lock held. Decides whether a message
- * from a client_id we have no instance for may create one, charging it to the
- * parent instance when it may. Direct clients have a socket of their own and
- * are bounded by the connector's maxclients so are always allowed; subclients
- * exist only because a parent said so, and every part of the id is chosen by
- * the remote end, so they are bounded here instead. */
-static bool __subclient_create_ok(sdata_t *sdata, const int64_t id, const char *method,
-				  char *address, const int alen, subclient_refusal_t *sref)
-{
-	stratum_instance_t *parent;
-	int64_t pass_id;
-	double tdiff;
-	tv_t now;
-
-	pass_id = subclient(id);
-	if (likely(!pass_id))
-		return true;
-
-	tv_time(&now);
-	parent = __instance_by_id(sdata, pass_id);
-	/* An id encoding a parent that either no longer exists or was never
-	 * entitled to relay subclients can only be stale or forged. */
-	if (unlikely(!parent)) {
-		snprintf(sref->identity, sizeof(sref->identity), "%"PRId64, pass_id);
-		sref->reason = "unknown parent";
-		sref->drop = true;
-		return false;
-	}
-	snprintf(sref->identity, sizeof(sref->identity), "%s", parent->identity);
-	/* Use the parent's own address rather than storing and logging junk */
-	if (unlikely(!valid_ip_address(address)))
-		snprintf(address, alen, "%s", parent->address);
-	if (!subclient_creates(method)) {
-		/* Out of order rather than abusive. Discard the message but
-		 * leave the subclient alone to subscribe properly. */
-		sref->reason = method ? method : "no method";
-		return false;
-	}
-	if (unlikely(fdcxpool.maxsubclients && parent->subclients >= fdcxpool.maxsubclients)) {
-		sref->reason = "maxsubclients reached";
-		goto refused;
-	}
-	tdiff = tvdiff(&now, &parent->last_subclient);
-	parent->last_subclient = now;
-	/* A zeroed timestamp on the first subclient fills the bucket */
-	parent->subclient_tokens += tdiff * SUBCLIENT_RATE;
-	if (parent->subclient_tokens > SUBCLIENT_BURST)
-		parent->subclient_tokens = SUBCLIENT_BURST;
-	if (unlikely(parent->subclient_tokens < 1)) {
-		sref->reason = "creating subclients too fast";
-		goto refused;
-	}
-	parent->subclient_tokens--;
-	parent->subclients++;
-	return true;
-refused:
-	parent->subclient_refused++;
-	sref->drop = true;
-	/* Rate limit the warning or refusing a flood becomes the flood */
-	if (now.tv_sec > parent->subclient_warned + 60) {
-		parent->subclient_warned = now.tv_sec;
-		sref->warn = true;
-		sref->refused = parent->subclient_refused;
-		sref->subclients = parent->subclients;
-		parent->subclient_refused = 0;
-	}
-	return false;
 }
 
 /* Ask the connector asynchronously to send us dropclient commands if this
@@ -2204,8 +1985,6 @@ static void stratum_broadcast(sdata_t *sdata, yyjson_mut_doc *doc, const int msg
 
 		client_msg = ckalloc(sizeof(ckmsg_t));
 		msg = ckzalloc(sizeof(smsg_t));
-		if (subclient(client->id))
-			yyjson_mut_obj_add_str(doc, root, "node.method", stratum_msgs[msg_type]);
 		msg->doc = yyjson_mut_doc_mut_copy(doc, &ckyyalc);
 		msg->client_id = client->id;
 		client_msg->data = msg;
@@ -2225,24 +2004,7 @@ static void stratum_add_yysend(sdata_t *sdata, yyjson_mut_doc *doc, const int64_
 			       const int msg_type)
 
 {
-	int64_t remote_id;
 	smsg_t *msg;
-
-	if ((remote_id = subclient(client_id))) {
-		stratum_instance_t *remote = ref_instance_by_id(sdata, remote_id);
-		yyjson_mut_val *root;
-
-		if (unlikely(!remote)) {
-			yyjson_mut_doc_free(doc);
-			return;
-		}
-		root = yyjson_mut_doc_get_root(doc);
-		if (remote->trusted)
-			yyjson_mut_obj_add_str(doc, root, "method", stratum_msgs[msg_type]);
-		else /* Both remote->node and remote->passthrough */
-			yyjson_mut_obj_add_str(doc, root, "node.method", stratum_msgs[msg_type]);
-		dec_instance_ref(sdata, remote);
-	}
 
 	LOGDEBUG("Sending stratum message %s", stratum_msgs[msg_type]);
 	msg = ckzalloc(sizeof(smsg_t));
@@ -2906,8 +2668,6 @@ static yyjson_mut_val *clientinfo(yyjson_mut_doc *doc, const stratum_instance_t 
 	yyjson_mut_obj_add_int(doc, val, "userid", client->user_id);
 	yyjson_mut_obj_add_int(doc, val, "server", client->server);
 	yyjson_mut_obj_add_real(doc, val, "bestdiff", client->best_diff);
-	/* Only ever non zero on a passthrough, node or trusted parent */
-	yyjson_mut_obj_add_int(doc, val, "subclients", client->subclients);
 
 	return val;
 }
@@ -3381,7 +3141,7 @@ static yyjson_mut_doc *parse_subscribe(stratum_instance_t *client, const int64_t
 			session_id = int_from_sessionid(buf);
 			LOGDEBUG("Found old session id %d", session_id);
 		}
-		if (session_id && !subclient(client_id)) {
+		if (session_id) {
 			if ((client->enonce1_64 = disconnected_sessionid_exists(sdata, session_id, client_id))) {
 				sprintf(client->enonce1, "%016lx", client->enonce1_64);
 				old_match = true;
@@ -3966,7 +3726,7 @@ static bool parse_authorise(stratum_instance_t *client, yyjson_mut_val *params_v
 
 	client_auth(client, user, ret);
 out:
-	if (fdcxpool.btcsolo && ret && !client->remote) {
+	if (fdcxpool.btcsolo && ret) {
 		sdata_t *sdata = fdcxpool.sdata;
 		workbase_t *wb;
 
@@ -4556,24 +4316,9 @@ static bool parse_submit(stratum_instance_t *client, yyjson_mut_val *params_val,
 	__bin2hex(hexhash, sharehash, 32);
 
 	if (stale) {
-		/* Accept shares if they're received on remote nodes before the
-		 * workbase was retired. */
-		if (client->latency) {
-			int latency;
-			tv_t now_tv;
-
-			ts_to_tv(&now_tv, &now);
-			latency = ms_tvdiff(&now_tv, &wb->retired);
-			if (latency < client->latency) {
-				LOGDEBUG("Accepting %dms late share from client %s",
-					 latency, client->identity);
-				goto no_stale;
-			}
-		}
 		err = SE_STALE;
 		goto out_submit;
 	}
-no_stale:
 	/* Ntime cannot be less, but allow forward ntime rolling up to max */
 	if (ntime32 < wb->ntime32 || ntime32 > wb->ntime32 + 7000) {
 		err = SE_NTIME_INVALID;
@@ -4887,16 +4632,6 @@ static void init_client(const stratum_instance_t *client, const int64_t client_i
 		stratum_send_update(sdata, client_id, true);
 }
 
-/* When a node first connects it has no transactions so we have to send all
- * current ones to it. */
-
-
-/* Create a thread to asynchronously set latency to the node to not
- * block. Increment the ref count to prevent the client pointer
- * dereferencing under us, allowing the thread to decrement it again when
- * finished. */
-
-
 /* Enter with client holding ref count */
 static void parse_method(sdata_t *sdata, stratum_instance_t *client,
 			 const int64_t client_id, yyjson_mut_val *id_val, yyjson_mut_val *method_val,
@@ -5135,32 +4870,6 @@ static void send_auth_failure(sdata_t *sdata, stratum_instance_t *client)
 	stratum_send_message(sdata, client, "Failed authorisation :(");
 }
 
-/* For finding a client by its virtualid instead of client->id. This is an
- * inefficient lookup but only occurs once on parsing a remote auth from the
- * upstream pool on passthrough subclients. */
-static stratum_instance_t *ref_instance_by_virtualid(sdata_t *sdata, int64_t *client_id)
-{
-	stratum_instance_t *client, *ret = NULL;
-
-	ck_wlock(&sdata->instance_lock);
-	for (client = sdata->stratum_instances; client; client = client->hh.next) {
-		if (likely(client->virtualid != *client_id))
-			continue;
-		if (likely(!client->dropped)) {
-			ret = client;
-			__inc_instance_ref(ret);
-			/* Replace the client_id with the correct one, allowing
-			 * us to send the response to the correct client */
-			*client_id = client->id;
-		}
-		break;
-	}
-	ck_wunlock(&sdata->instance_lock);
-
-	return ret;
-}
-
-
 /* Get the remote worker count once per minute from all the remote servers */
 
 /* Attempt to submit a remote block locally by recreating it from its workinfo */
@@ -5294,14 +5003,12 @@ static void parse_instance_msg(sdata_t *sdata, smsg_t *msg, stratum_instance_t *
 
 static void srecv_process(smsg_t *msg)
 {
-	bool noid = false, dropped = false, refused = false;
+	bool noid = false, dropped = false;
 	char address[INET6_ADDRSTRLEN], *buf = NULL;
-	subclient_refusal_t sref = {};
 	yyjson_mut_val *root, *val;
 	sdata_t *sdata = fdcxpool.sdata;
 	stratum_instance_t *client;
 	yyjson_mut_doc *doc;
-	const char *method;
 	int server;
 
 	if (unlikely(!msg)) {
@@ -5384,43 +5091,22 @@ static void srecv_process(smsg_t *msg)
 	}
 	yyjson_mut_obj_clear(val);
 
-	/* Needed before we can decide whether an unknown id may create an
-	 * instance, and harmless to look up early for one that exists. */
-	method = yyjson_mut_get_str(yyjson_mut_obj_get(root, "method"));
-
 	/* Parse the message here */
 	ck_wlock(&sdata->instance_lock);
 	client = __instance_by_id(sdata, msg->client_id);
 	/* If client_id instance doesn't exist yet, create one */
 	if (unlikely(!client)) {
-		if (likely(__subclient_create_ok(sdata, msg->client_id, method, address,
-						 sizeof(address), &sref))) {
-			noid = true;
-			client = __stratum_add_instance(msg->client_id, address, server);
-			/* May be an existing instance another receive thread
-			 * created for this id while we were adding ours */
-			if (unlikely(client->dropped))
-				dropped = true;
-		} else
-			refused = true;
+		noid = true;
+		client = __stratum_add_instance(msg->client_id, address, server);
+		/* May be an existing instance another receive thread
+		 * created for this id while we were adding ours */
+		if (unlikely(client->dropped))
+			dropped = true;
 	} else if (unlikely(client->dropped))
 		dropped = true;
-	if (likely(!refused && !dropped))
+	if (likely(!dropped))
 		__inc_instance_ref(client);
 	ck_wunlock(&sdata->instance_lock);
-
-	if (unlikely(refused)) {
-		if (unlikely(sref.warn)) {
-			LOGWARNING("Refusing subclients of parent %s: %s, %"PRId64" refused with %d live",
-				   sref.identity, sref.reason, sref.refused, sref.subclients);
-		} else {
-			LOGINFO("Refused subclient %"PRId64" of parent %s: %s",
-				msg->client_id, sref.identity, sref.reason);
-		}
-		if (sref.drop)
-			connector_drop_client(msg->client_id);
-		goto out;
-	}
 
 	if (unlikely(dropped)) {
 		/* Client may be NULL here */
@@ -5606,13 +5292,6 @@ static void sauth_process(json_params_t *jp)
 	yyjson_mut_doc_free(err_doc);
 	if (!ret)
 		goto out;
-
-	if (client->remote) {
-		/* We don't need to keep a record of clients on remote trusted
-		 * servers after auth'ing them. */
-		client->dropped = true;
-		goto out;
-	}
 
 	/* Update the client now if they have set a valid mindiff different
 	 * from the startdiff. suggest_diff overrides worker mindiff */
