@@ -1341,20 +1341,6 @@ out:
 	free(prio);
 }
 
-#define SSEND_PREPEND	0
-#define SSEND_APPEND	1
-
-
-
-/* Calculate share diff and fill in hash and swap. Need to hold workbase read count */
-static double
-
-
-/* Entered with workbase readcount, grabs instance_lock. client_id is where the
- * block originated. */
-
-
-/* Entered with workbase readcount. */
 
 /* Process a block into a message for the generator to submit. Must hold
  * workbase readcount */
@@ -4669,31 +4655,6 @@ static void send_auth_failure(sdata_t *sdata, stratum_instance_t *client)
 
 
 
-static yyjson_mut_val *get_hash_transactions(sdata_t *sdata, yyjson_mut_doc *doc,
-					     yyjson_mut_val *hashes)
-{
-	yyjson_mut_val *txn_array = yyjson_mut_arr(doc), *arr_val, *hash_val;
-	yyjson_mut_arr_iter iter;
-
-	ck_rlock(&sdata->txn_lock);
-	yyjson_mut_arr_iter_init(hashes, &iter);
-	while ((hash_val = yyjson_mut_arr_iter_next(&iter)) != NULL) {
-		const char *hash = yyjson_mut_get_str(hash_val);
-		txntable_t *txn;
-
-		if (unlikely(!hash))
-			continue;
-		HASH_FIND_STR(sdata->txns, hash, txn);
-		if (!txn)
-			continue;
-		arr_val = yyjson_mut_pack_val(doc, "{ss,ss}",
-			   "hash", hash, "data", txn->data);
-		yyjson_mut_arr_append(txn_array, arr_val);
-	}
-	ck_runlock(&sdata->txn_lock);
-
-	return txn_array;
-}
 
 
 

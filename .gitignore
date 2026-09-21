@@ -1,9 +1,3 @@
-# Out-of-tree CMake build dir — binaries at build/, FDCXHash at build/fdcxhash-build/.
-# Kept in the repo (empty, via .gitkeep) so `cmake -S . -B build` needs no mkdir.
-/build/*
-!/build/.gitkeep
-
-# editor / misc
-*~
-*.swp
-*.o
+# Out-of-tree CMake build dir (cmake creates it). Binaries at build/,
+# FDCXHash at build/fdcxhash-build/.
+/build/

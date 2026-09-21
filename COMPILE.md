@@ -28,12 +28,11 @@ sudo apt install build-essential cmake pkg-config libzmq3-dev
 ```bash
 cd src/fdcx-pool
 cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+cmake --build build
 ```
 
-`build/` is a tracked empty dir (`build/.gitkeep`), so no `mkdir` is needed. The build is
-self-contained: it configures + builds `src/fdcx-hash` (→ `build/fdcxhash-build/`) before
-linking, no manual step. The configure output prints whether the optional ZMQ block-notify was
+CMake creates `build/` itself — no `mkdir` needed. The build is self-contained: it configures +
+builds `src/fdcx-hash` (→ `build/fdcxhash-build/`) before linking, no manual step. The configure output prints whether the optional ZMQ block-notify was
 found (`ZMQ..............: yes/no`).
 
 Binaries land in **`build/`**: `fdcxpool` (the pool/stratum server), `fdcxmsg` (admin socket
