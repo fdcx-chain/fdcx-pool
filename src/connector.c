@@ -24,15 +24,9 @@
 #include "generator.h"
 
 #define MAX_MSGSIZE 1024
-/* Trusted remote / node peers may send larger JSON than a miner, but must
- * still have a finite ceiling so a compromised peer cannot grow the recv
- * buffer without bound. */
-#define MAX_REMOTE_MSGSIZE (16 * 1024 * 1024)
 
 typedef struct client_instance client_instance_t;
 typedef struct sender_send sender_send_t;
-typedef struct share share_t;
-typedef struct redirect redirect_t;
 
 struct client_instance {
 	/* For clients hashtable */
@@ -70,21 +64,6 @@ struct client_instance {
 	/* Are we currently sending a blocked message from this client */
 	sender_send_t *sending;
 
-	/* Is this a trusted remote server */
-	bool remote;
-
-	/* Is this the parent passthrough client */
-	bool passthrough;
-
-	/* Linked list of in-flight mining.submit ids in redirector mode. */
-	share_t *shares;
-	int nshares;
-
-	/* Has this client already been told to redirect */
-	bool redirected;
-	/* Has this client been authorised in redirector mode */
-	bool authorised;
-
 	/* Time this client started blocking, 0 when not blocked */
 	time_t blocked_time;
 
@@ -119,21 +98,6 @@ struct sender_send {
 	 * len is consumed by partial writes and rewritten by SV2 encryption so
 	 * it cannot be used to reverse the accounting. */
 	int qlen;
-};
-
-struct share {
-	share_t *next;
-	share_t *prev;
-
-	time_t submitted;
-	int64_t id;
-};
-
-struct redirect {
-	UT_hash_handle hh;
-	char address_name[INET6_ADDRSTRLEN];
-	int id;
-	int redirect_no;
 };
 
 typedef struct csender csender_t;
@@ -180,17 +144,6 @@ struct connector_data {
 	int nsenders;
 	csender_t *csenders;
 
-	/* Hash list of all redirected IP address in redirector mode */
-	redirect_t *redirects;
-	/* What redirect we're currently up to */
-	int redirect;
-	/* In-flight mining.submit records across all redirector clients */
-	int redirector_shares;
-
-	/* Pending sends to the upstream server */
-	ckmsgq_t *upstream_sends;
-	connsock_t upstream_cs;
-
 	/* Have we given the warning about inability to raise sendbuf size */
 	bool wmem_warn;
 };
@@ -217,13 +170,6 @@ struct csender {
 	pthread_t pth;
 };
 
-void connector_upstream_msg(char *msg)
-{
-	cdata_t *cdata = fdcxpool.cdata;
-
-	LOGDEBUG("Upstreaming %s", msg);
-	ckmsgq_add(cdata->upstream_sends, msg);
-}
 
 /* Increase the reference count of instance */
 static void __inc_instance_ref(client_instance_t *client)
@@ -278,16 +224,7 @@ static client_instance_t *recruit_client(cdata_t *cdata)
 
 static void __recycle_client(cdata_t *cdata, client_instance_t *client)
 {
-	share_t *share, *tmp;
-
 	dealloc(client->buf);
-	DL_FOREACH_SAFE(client->shares, share, tmp) {
-		cdata->redirector_shares--;
-		dealloc(share);
-	}
-	if (cdata->redirector_shares < 0)
-		cdata->redirector_shares = 0;
-
 	memset(client, 0, sizeof(client_instance_t));
 	client->id = -1;
 	DL_APPEND2(cdata->recycled_clients, client, recycled_prev, recycled_next);
@@ -463,35 +400,14 @@ static void stratifier_drop_id(const int64_t id)
  * unhashed a client under cdata->lock. Client must hold a reference count. */
 static int finish_drop_client(client_instance_t *client, int fd)
 {
-	bool passthrough = client->passthrough, remote = client->remote;
-	char address_name[INET6_ADDRSTRLEN];
 	int64_t client_id = client->id;
 
-	strcpy(address_name, client->address_name);
 	if (fd > -1) {
-		if (passthrough) {
-			LOGNOTICE("Connector dropped passthrough %"PRId64" %s",
-				  client_id, address_name);
-		} else if (remote) {
-			LOGWARNING("Remote trusted server client %"PRId64" %s disconnected",
-				   client_id, address_name);
-		}
 		LOGDEBUG("Connector dropped fd %d", fd);
 		stratifier_drop_id(client_id);
 	}
 
 	return fd;
-}
-
-/* For sending the drop command to the upstream pool in passthrough mode */
-static void generator_drop_client(const client_instance_t *client)
-{
-	yyjson_mut_doc *doc;
-
-	doc = yyjson_mut_pack("{si,sI:ss:si:ss:s[]}", "id", 42, "client_id", client->id, "address",
-			      client->address_name, "server", client->server, "method", "mining.term",
-			      "params");
-	generator_add_send(doc);
 }
 
 static void stratifier_drop_client(const client_instance_t *client)
@@ -509,10 +425,7 @@ static int finish_invalidate_client(cdata_t *cdata, client_instance_t *client,
 	client_instance_t *dead, *tmp;
 
 	ret = finish_drop_client(client, ret);
-	if ((!fdcxpool.passthrough || fdcxpool.node) && !client->passthrough)
-		stratifier_drop_client(client);
-	if (fdcxpool.passthrough)
-		generator_drop_client(client);
+	stratifier_drop_client(client);
 
 	/* Cull old unused clients lazily when there are no more reference
 	 * counts for them. */
@@ -544,126 +457,15 @@ static int invalidate_client(cdata_t *cdata, client_instance_t *client)
 	return finish_invalidate_client(cdata, client, ret);
 }
 
-static void drop_all_clients(cdata_t *cdata)
-{
-	client_instance_t *client, *tmp;
-	int64_t *ids = NULL;
-	int n = 0, i;
-
-	/*
-	 * Match drop_client() side effects: after unhashing under cdata->lock,
-	 * notify stratifier and tear down SV2 mining/JD state so tokens,
-	 * channels, and client refs cannot leak across a bulk drop (e.g. reject).
-	 */
-	ck_wlock(&cdata->lock);
-	HASH_ITER(hh, cdata->clients, client, tmp) {
-		int64_t id = client->id;
-
-		if (__drop_client(cdata, client) > -1) {
-			ids = ckrealloc(ids, (n + 1) * sizeof(*ids));
-			ids[n++] = id;
-		}
-	}
-	ck_wunlock(&cdata->lock);
-
-	for (i = 0; i < n; i++) {
-		stratifier_drop_id(ids[i]);
-	}
-	dealloc(ids);
-}
-
 static void send_client(cdata_t *cdata, int64_t id, char *buf);
 
-#define REDIR_SHARE_TTL		120
-#define REDIR_SHARE_MAX_CLIENT	64
-#define REDIR_SHARE_MAX_GLOBAL	4096
-
 /* Caller holds cdata wlock. */
-static void __unlink_redir_share(cdata_t *cdata, client_instance_t *client,
-				 share_t *share)
-{
-	DL_DELETE(client->shares, share);
-	if (client->nshares > 0)
-		client->nshares--;
-	if (cdata->redirector_shares > 0)
-		cdata->redirector_shares--;
-	dealloc(share);
-}
-
-/* Caller holds cdata wlock. List is FIFO (append-to-tail); stop at the first
- * record still inside the TTL. */
-static void __expire_redir_shares(cdata_t *cdata, client_instance_t *client,
-				  time_t now)
-{
-	share_t *share, *tmp;
-
-	DL_FOREACH_SAFE(client->shares, share, tmp) {
-		if (now <= share->submitted + REDIR_SHARE_TTL)
-			break;
-		__unlink_redir_share(cdata, client, share);
-	}
-}
-
-static void __free_redir_shares(cdata_t *cdata, client_instance_t *client)
-{
-	while (client->shares)
-		__unlink_redir_share(cdata, client, client->shares);
-}
-
-/* Track an in-flight mining.submit id so an accepted result can qualify a
- * redirect. Caller has already checked method == "mining.submit". */
-static void parse_redirector_share(cdata_t *cdata, client_instance_t *client, yyjson_mut_val *val)
-{
-	share_t *share;
-	time_t now;
-	int64_t id;
-
-	if (!yyjson_mut_obj_get_int64(&id, val, "id")) {
-		LOGNOTICE("Failed to find redirector share id");
-		return;
-	}
-	now = time(NULL);
-
-	ck_wlock(&cdata->lock);
-	/* Only an accepted share from an already-authorised client may grant
-	 * access to a protected redirect. This check must be under the same lock
-	 * as the authorisation transition and share-list mutation. */
-	if (!client->authorised || client->redirected) {
-		ck_wunlock(&cdata->lock);
-		return;
-	}
-	__expire_redir_shares(cdata, client, now);
-	DL_FOREACH(client->shares, share) {
-		if (share->id == id) {
-			ck_wunlock(&cdata->lock);
-			return;
-		}
-	}
-	while (client->nshares >= REDIR_SHARE_MAX_CLIENT && client->shares)
-		__unlink_redir_share(cdata, client, client->shares);
-	if (cdata->redirector_shares >= REDIR_SHARE_MAX_GLOBAL) {
-		ck_wunlock(&cdata->lock);
-		return;
-	}
-	share = ckzalloc(sizeof(share_t));
-	share->submitted = now;
-	share->id = id;
-	DL_APPEND(client->shares, share);
-	client->nshares++;
-	cdata->redirector_shares++;
-	ck_wunlock(&cdata->lock);
-
-	LOGINFO("Redirector adding client %"PRId64" share id: %"PRId64, client->id, id);
-}
 
 /* The stratifier trusts client_id, address and server as connector generated.
  * yyjson permits duplicate keys and returns the first match, so a key supplied
- * by the remote end would shadow the one we append. Remove any existing copies
+ * by the client would shadow the one we append. Remove any existing copies
  * before adding ours; yyjson_mut_obj_remove_key strips all duplicates of a
- * name, so one call each is enough. Passthrough messages legitimately carry
- * the subclient's address from the downstream connector so we only strip that
- * on the direct client path where we generate it ourselves; srecv_process
- * validates it in either case. */
+ * name, so one call each is enough. */
 static void strip_reserved_keys(yyjson_mut_val *root, const bool strip_address)
 {
 	yyjson_mut_obj_remove_key(root, "client_id");
@@ -684,17 +486,9 @@ static bool parse_client_msg(cdata_t *cdata, client_instance_t *client)
 
 retry:
 	if (unlikely(client->bufofs > MAX_MSGSIZE)) {
-		/* Remote clients are allowed a larger but finite ceiling. */
-		if (unlikely(!client->remote || client->bufofs > MAX_REMOTE_MSGSIZE)) {
-			LOGNOTICE("Client id %"PRId64" fd %d overloaded buffer without EOL, disconnecting",
-				client->id, client->fd);
-			return false;
-		}
-		client->buf = realloc(client->buf, round_up_page(client->bufofs + MAX_MSGSIZE + 1));
-		if (unlikely(!client->buf)) {
-			LOGERR("Client id %"PRId64" failed to grow remote recv buffer", client->id);
-			return false;
-		}
+		LOGNOTICE("Client id %"PRId64" fd %d overloaded buffer without EOL, disconnecting",
+			client->id, client->fd);
+		return false;
 	}
 	/* This read call is non-blocking since the socket is set to O_NOBLOCK */
 	ret = read(client->fd, client->buf + client->bufofs, MAX_MSGSIZE);
@@ -707,9 +501,8 @@ retry:
 	}
 	client->bufofs += ret;
 	/* Always keep the buffer null terminated as we use string functions
-	 * on it below. There is always room for this as non-remote clients
-	 * are bounded to MAX_MSGSIZE and the remote realloc above allows for
-	 * bufofs + MAX_MSGSIZE + 1. */
+	 * on it below. There is always room for this as clients are bounded
+	 * to MAX_MSGSIZE. */
 	client->buf[client->bufofs] = '\0';
 reparse:
 	eol = memchr(client->buf, '\n', client->bufofs);
@@ -718,8 +511,7 @@ reparse:
 
 	/* Do something useful with this message now */
 	buflen = eol - client->buf + 1;
-	if (unlikely(buflen > MAX_MSGSIZE &&
-		     (!client->remote || buflen > MAX_REMOTE_MSGSIZE))) {
+	if (unlikely(buflen > MAX_MSGSIZE)) {
 		LOGNOTICE("Client id %"PRId64" fd %d message oversize, disconnecting", client->id, client->fd);
 		return false;
 	}
@@ -738,34 +530,9 @@ reparse:
 
 		yyjson_doc_free(sdoc);
 
-		if (client->passthrough) {
-			double subclient_id = yyjson_mut_get_num(yyjson_mut_obj_get(root, "client_id"));
-			int64_t passthrough_id;
-
-			/* Sanitise the remotely supplied subclient id which may
-			 * only occupy the lower 32 bits, avoiding undefined
-			 * behaviour casting out of range values and preventing
-			 * bits being set in another client's id space. NaN
-			 * fails both comparisons here. */
-			if (unlikely(!(subclient_id >= 0 && subclient_id < 4294967296.0)))
-				subclient_id = 0;
-			passthrough_id = (client->id << 32) | (int64_t)subclient_id;
-			/* Strip only after reading the remotely supplied subclient
-			 * id above, which is a legitimate input on this path. */
-			strip_reserved_keys(root, false);
-			yyjson_mut_obj_add_sint(doc, root, "client_id", passthrough_id);
-		} else {
-			if (fdcxpool.redirector) {
-				const char *method = yyjson_mut_get_str(
-					yyjson_mut_obj_get(root, "method"));
-
-				if (method && !safecmp(method, "mining.submit"))
-					parse_redirector_share(cdata, client, root);
-			}
-			strip_reserved_keys(root, true);
-			yyjson_mut_obj_add_sint(doc, root, "client_id", client->id);
-			yyjson_mut_obj_add_str(doc, root, "address", client->address_name);
-		}
+		strip_reserved_keys(root, true);
+		yyjson_mut_obj_add_sint(doc, root, "client_id", client->id);
+		yyjson_mut_obj_add_str(doc, root, "address", client->address_name);
 		yyjson_mut_obj_add_sint(doc, root, "server", client->server);
 
 		/* This peer has delivered a complete, parseable message so it
@@ -777,14 +544,9 @@ reparse:
 		/* Do not send messages of clients we've already dropped. We
 		 * do this unlocked as the occasional false negative can be
 		 * filtered by the stratifier. */
-		if (likely(!client->invalid)) {
-			if (!fdcxpool.passthrough)
-				stratifier_add_yyrecv(doc);
-			else if (fdcxpool.node)
-				stratifier_add_yyrecv(doc);
-			else if (fdcxpool.passthrough)
-				generator_add_send(doc);
-		} else
+		if (likely(!client->invalid))
+			stratifier_add_yyrecv(doc);
+		else
 			yyjson_mut_doc_free(doc);
 	}
 	client->bufofs -= buflen;
@@ -826,43 +588,8 @@ static void drop_client_by_id(cdata_t *cdata, const int64_t id)
 	dec_instance_ref(cdata, client);
 }
 
-static void add_remote_client(cdata_t *cdata, int64_t id)
-{
-	client_instance_t *client;
-	yyjson_mut_doc *doc;
-	bool found = false;
-	char *buf;
 
-	ck_wlock(&cdata->lock);
-	HASH_FIND_I64(cdata->clients, &id, client);
-	if (likely(client)) {
-		found = true;
-		client->remote = true;
-	}
-	ck_wunlock(&cdata->lock);
 
-	if (likely(found))
-		LOGWARNING("Added trusted remote client %ld", id);
-	else
-		LOGWARNING("Unable to find trusted remote client %ld", id);
-	doc = yyjson_mut_pack("{sb}", "result", found);
-	buf = yyjson_mut_write(doc, YYJSON_WRITE_NEWLINE_AT_END, NULL);
-	yyjson_mut_doc_free(doc);
-	send_client(cdata, id, buf);
-}
-
-static void redirect_client(client_instance_t *client);
-
-static bool redirect_matches(cdata_t *cdata, client_instance_t *client)
-{
-	redirect_t *redirect;
-
-	ck_rlock(&cdata->lock);
-	HASH_FIND_STR(cdata->redirects, client->address_name, redirect);
-	ck_runlock(&cdata->lock);
-
-	return redirect;
-}
 
 static void client_event_processor(struct epoll_event *event)
 {
@@ -1002,18 +729,6 @@ static void reap_idle_clients(cdata_t *cdata)
 	}
 }
 
-static void expire_redirector_shares(cdata_t *cdata)
-{
-	client_instance_t *client, *tmp;
-	time_t now_t = time(NULL);
-
-	ck_wlock(&cdata->lock);
-	HASH_ITER(hh, cdata->clients, client, tmp) {
-		if (client->shares)
-			__expire_redir_shares(cdata, client, now_t);
-	}
-	ck_wunlock(&cdata->lock);
-}
 
 /* Waits on fds ready to read on from the list stored in conn_instance and
  * handles the incoming messages */
@@ -1063,8 +778,6 @@ static void *receiver(void *arg)
 		if (now_t != last_reap) {
 			last_reap = now_t;
 			reap_idle_clients(cdata);
-			if (fdcxpool.redirector)
-				expire_redirector_shares(cdata);
 		}
 		if (unlikely(ret < 1)) {
 			if (unlikely(ret == -1)) {
@@ -1219,11 +932,8 @@ static void *sender(void *arg)
  * nsenders) and wake that sender thread. A given client always maps to the
  * same shard, keeping its send state single-writer. */
 /* Bytes queued but unsent to one client before it is considered unable to keep
- * up and dropped. Node and trusted remote peers legitimately receive far larger
- * messages than a miner so they get a higher ceiling. Both are overridden by
- * the maxsendqueue config option. */
+ * up and dropped. Overridden by the maxsendqueue config option. */
 #define DEFAULT_SENDQUEUE_LIMIT (1024 * 1024)
-#define REMOTE_SENDQUEUE_LIMIT (64 * 1024 * 1024)
 
 static int64_t client_sendqueue_limit(const client_instance_t *client)
 {
@@ -1231,8 +941,6 @@ static int64_t client_sendqueue_limit(const client_instance_t *client)
 
 	if (fdcxpool.maxsendqueue > 0)
 		return fdcxpool.maxsendqueue;
-	if (client->remote || client->passthrough)
-		return REMOTE_SENDQUEUE_LIMIT;
 	/* Scale with the socket send buffer so clients on fat links are not
 	 * penalised, with a floor for the common case. */
 	limit = (int64_t)client->sendbufsize * 4;
@@ -1269,130 +977,7 @@ static void queue_sender_send(cdata_t *cdata, client_instance_t *client,
 	}
 }
 
-static int add_redirect(cdata_t *cdata, client_instance_t *client)
-{
-	redirect_t *redirect;
-	bool found;
 
-	ck_wlock(&cdata->lock);
-	HASH_FIND_STR(cdata->redirects, client->address_name, redirect);
-	if (!redirect) {
-		redirect = ckzalloc(sizeof(redirect_t));
-		strcpy(redirect->address_name, client->address_name);
-		redirect->redirect_no = cdata->redirect++;
-		if (cdata->redirect >= fdcxpool.redirecturls)
-			cdata->redirect = 0;
-		HASH_ADD_STR(cdata->redirects, address_name, redirect);
-		found = false;
-	} else
-		found = true;
-	ck_wunlock(&cdata->lock);
-
-	LOGNOTICE("Redirecting client %"PRId64" from %s IP %s to redirecturl %d",
-		  client->id, found ? "matching" : "new", client->address_name, redirect->redirect_no);
-	return redirect->redirect_no;
-}
-
-static void redirect_client(client_instance_t *client)
-{
-	sender_send_t *sender_send;
-	cdata_t *cdata = fdcxpool.cdata;
-	yyjson_mut_doc *doc;
-	size_t len;
-	char *buf;
-	int num;
-
-	/* Latch once under the same lock used by redirect/share state. */
-	ck_wlock(&cdata->lock);
-	if (client->redirected || !client->authorised) {
-		ck_wunlock(&cdata->lock);
-		return;
-	}
-	client->redirected = true;
-	__free_redir_shares(cdata, client);
-	ck_wunlock(&cdata->lock);
-
-	num = add_redirect(cdata, client);
-	doc = yyjson_mut_pack("{snsss[ssi]}", "id", "method", "client.reconnect",
-			      "params", fdcxpool.redirecturl[num], fdcxpool.redirectport[num], 0);
-	buf = yyjson_mut_write(doc, YYJSON_WRITE_NEWLINE_AT_END, &len);
-	yyjson_mut_doc_free(doc);
-
-	sender_send = ckzalloc(sizeof(sender_send_t));
-	sender_send->client = client;
-	sender_send->buf = buf;
-	sender_send->len = len;
-	inc_instance_ref(cdata, client);
-
-	queue_sender_send(cdata, client, sender_send);
-}
-
-/* Look for accepted shares in redirector mode to know we can redirect this
- * client to a protected server. Any matching in-flight id is dropped, accepted
- * or not, so rejected replies cannot pin the list. */
-static bool test_redirector_shares(cdata_t *cdata, client_instance_t *client, const char *buf)
-{
-	yyjson_doc *doc = yyjson_read(buf, strlen(buf), 0);
-	share_t *share, *tmp;
-	yyjson_val *val, *res_val;
-	bool ret = false, found = false, result = false;
-	int64_t id;
-
-	if (!doc) {
-		/* Can happen when responding to invalid json from client */
-		LOGINFO("Invalid json response to client %"PRId64 "%s", client->id, buf);
-		return ret;
-	}
-	val = yyjson_doc_get_root(doc);
-	if (!yyjson_obj_get_int64(&id, val, "id")) {
-		LOGINFO("Failed to find response id");
-		goto out;
-	}
-
-	res_val = yyjson_obj_get(val, "result");
-	if (!yyjson_is_bool(res_val)) {
-		yyjson_val *err_val = yyjson_obj_get(val, "error");
-
-		if (unlikely(!(yyjson_is_null(res_val) && err_val && !yyjson_is_null(err_val)))) {
-			LOGINFO("Failed to find result in trs share");
-			goto out;
-		}
-		result = false;
-	} else
-		result = yyjson_get_bool(res_val);
-	if (!yyjson_is_null(yyjson_obj_get(val, "error"))) {
-		LOGINFO("Got error for trs share");
-		result = false;
-	}
-
-	ck_wlock(&cdata->lock);
-	if (!client->authorised || client->redirected) {
-		ck_wunlock(&cdata->lock);
-		goto out;
-	}
-	__expire_redir_shares(cdata, client, time(NULL));
-	DL_FOREACH_SAFE(client->shares, share, tmp) {
-		if (share->id == id) {
-			LOGDEBUG("Found matching share %"PRId64" in trs for client %"PRId64,
-				 id, client->id);
-			__unlink_redir_share(cdata, client, share);
-			found = true;
-			break;
-		}
-	}
-	if (found && result) {
-		LOGNOTICE("Found accepted share for client %"PRId64" - redirecting",
-			   client->id);
-		__free_redir_shares(cdata, client);
-		ret = true;
-	}
-	ck_wunlock(&cdata->lock);
-	if (found && !result)
-		LOGDEBUG("Rejected trs share");
-out:
-	yyjson_doc_free(doc);
-	return ret;
-}
 
 /* Send a client by id a heap allocated buffer, allowing this function to
  * free the ram. */
@@ -1400,8 +985,6 @@ static void send_client(cdata_t *cdata, const int64_t id, char *buf)
 {
 	sender_send_t *sender_send;
 	client_instance_t *client;
-	bool redirect = false;
-	int64_t pass_id;
 	int len;
 
 	if (unlikely(!buf)) {
@@ -1415,70 +998,22 @@ static void send_client(cdata_t *cdata, const int64_t id, char *buf)
 		return;
 	}
 
-	if (unlikely(fdcxpool.node && !id)) {
-		LOGDEBUG("Message for node: %s", buf);
-		send_proc(fdcxpool.stratifier, buf);
+	/* Grab a reference to this client until the sender_send has
+	 * completed processing. */
+	client = ref_client_by_id(cdata, id);
+	if (unlikely(!client)) {
+		LOGINFO("Connector failed to find client id %"PRId64" to send to", id);
+		stratifier_drop_id(id);
 		free(buf);
 		return;
 	}
 
-	/* Grab a reference to this client until the sender_send has
-	 * completed processing. Is this a passthrough subclient ? */
-	if ((pass_id = subclient(id))) {
-		int64_t client_id = id & 0xffffffffll;
-
-		/* Make sure the passthrough exists for passthrough subclients */
-		client = ref_client_by_id(cdata, pass_id);
-		if (unlikely(!client)) {
-			LOGINFO("Connector failed to find passthrough id %"PRId64" of client id %"PRId64" to send to",
-				pass_id, client_id);
-			/* Now see if the subclient exists */
-			client = ref_client_by_id(cdata, client_id);
-			if (client) {
-				invalidate_client(cdata, client);
-				dec_instance_ref(cdata, client);
-			} else
-				stratifier_drop_id(id);
-			free(buf);
-			return;
-		}
-	} else {
-		client = ref_client_by_id(cdata, id);
-		if (unlikely(!client)) {
-			LOGINFO("Connector failed to find client id %"PRId64" to send to", id);
-			stratifier_drop_id(id);
-			free(buf);
-			return;
-		}
-		if (fdcxpool.redirector) {
-			bool redirectable;
-
-			ck_rlock(&cdata->lock);
-			redirectable = client->authorised && !client->redirected;
-			ck_runlock(&cdata->lock);
-			if (!redirectable)
-				goto queue_send;
-			/* If clients match the IP of clients that have already
-			 * been whitelisted as finding valid shares then
-			 * redirect them immediately. */
-			if (redirect_matches(cdata, client))
-				redirect = true;
-			else
-				redirect = test_redirector_shares(cdata, client, buf);
-		}
-	}
-
-queue_send:
 	sender_send = ckzalloc(sizeof(sender_send_t));
 	sender_send->client = client;
 	sender_send->buf = buf;
 	sender_send->len = len;
 
 	queue_sender_send(cdata, client, sender_send);
-
-	/* Redirect after sending response to shares and authorise */
-	if (unlikely(redirect))
-		redirect_client(client);
 }
 
 static void
@@ -1493,17 +1028,6 @@ _send_client_yyjson(cdata_t *cdata, int64_t client_id, yyjson_mut_doc *doc,
 		return;
 	}
 
-	if (fdcxpool.node && (client = ref_client_by_id(cdata, client_id))) {
-		yyjson_mut_doc *tmp_doc = yyjson_mut_doc_mut_copy(doc, &ckyyalc);
-		yyjson_mut_val *root = yyjson_mut_doc_get_root(tmp_doc);
-
-		strip_reserved_keys(root, true);
-		yyjson_mut_obj_add_sint(tmp_doc, root, "client_id", client_id);
-		yyjson_mut_obj_add_str(tmp_doc, root, "address", client->address_name);
-		yyjson_mut_obj_add_sint(tmp_doc, root, "server", client->server);
-		dec_instance_ref(cdata, client);
-		stratifier_add_yyrecv(tmp_doc);
-	}
 	msg = yyjson_mut_write(doc, YYJSON_WRITE_NEWLINE_AT_END, NULL);
 	send_client(cdata, client_id, msg);
 	yyjson_mut_doc_free(doc);
@@ -1512,15 +1036,9 @@ _send_client_yyjson(cdata_t *cdata, int64_t client_id, yyjson_mut_doc *doc,
 #define send_client_yyjson(cdata, client_id, doc) \
 	_send_client_yyjson(cdata, client_id, doc, __FILE__, __func__, __LINE__)
 
-/* When testing if a client exists, passthrough clients don't exist when their
- * parent no longer exists. */
 static bool client_exists(cdata_t *cdata, int64_t id)
 {
-	int64_t parent_id = subclient(id);
 	client_instance_t *client;
-
-	if (parent_id)
-		id = parent_id;
 
 	ck_rlock(&cdata->lock);
 	HASH_FIND_I64(cdata->clients, &id, client);
@@ -1529,216 +1047,15 @@ static bool client_exists(cdata_t *cdata, int64_t id)
 	return !!client;
 }
 
-static void passthrough_client(cdata_t *cdata, client_instance_t *client)
-{
-	yyjson_mut_doc *doc;
 
-	LOGINFO("Connector adding passthrough client %"PRId64, client->id);
-	client->passthrough = true;
-	doc = yyjson_mut_pack("{sb}", "result", true);
-	send_client_yyjson(cdata, client->id, doc);
-	if (!fdcxpool.rmem_warn)
-		set_recvbufsize(client->fd, 1048576);
-	if (!fdcxpool.wmem_warn)
-		client->sendbufsize = set_sendbufsize(client->fd, 1048576);
-}
 
-static bool connect_upstream(connsock_t *cs)
-{
-	yyjson_val *res_val, *err_val;
-	yyjson_doc *val = NULL;
-	bool res, ret = false;
-	yyjson_mut_doc *req;
-	float timeout = 10;
 
-	cksem_wait(&cs->sem);
-	cs->fd = connect_socket(cs->url, cs->port);
-	if (cs->fd < 0) {
-		LOGWARNING("Failed to connect to upstream server %s:%s", cs->url, cs->port);
-		goto out;
-	}
-	keep_sockalive(cs->fd);
 
-	/* We want large send buffers for upstreaming messages */
-	if (!fdcxpool.rmem_warn)
-		set_recvbufsize(cs->fd, 2097152);
-	if (!fdcxpool.wmem_warn)
-		cs->sendbufsiz = set_sendbufsize(cs->fd, 2097152);
 
-	req = yyjson_mut_pack("{ss,s[s]}",
-			      "method", "mining.remote",
-			      "params", PACKAGE"/"VERSION);
-	res = send_yyjson_msg(cs, req);
-	yyjson_mut_doc_free(req);
-	if (!res) {
-		LOGWARNING("Failed to send message in connect_upstream");
-		goto out;
-	}
-	if (read_socket_line(cs, &timeout) < 1) {
-		LOGWARNING("Failed to receive line in connect_upstream");
-		goto out;
-	}
-	val = yyjson_msg_result(cs->buf, &res_val, &err_val);
-	if (!val || !res_val) {
-		LOGWARNING("Failed to get a json result in connect_upstream, got: %s",
-			 cs->buf);
-		goto out;
-	}
-	ret = yyjson_is_true(res_val);
-	if (!ret) {
-		LOGWARNING("Denied upstream trusted connection");
-		goto out;
-	}
-	LOGWARNING("Connected to upstream server %s:%s as trusted remote",
-		   cs->url, cs->port);
-	ret = true;
-out:
-	if (val)
-		yyjson_doc_free(val);
-	cksem_post(&cs->sem);
-
-	return ret;
-}
-
-static void usend_process(char *buf)
-{
-	cdata_t *cdata = fdcxpool.cdata;
-	connsock_t *cs = &cdata->upstream_cs;
-	int len, sent;
-
-	if (unlikely(!buf || !strlen(buf))) {
-		LOGERR("Send empty message to usend_process");
-		goto out;
-	}
-	LOGDEBUG("Sending upstream msg: %s", buf);
-	len = strlen(buf);
-	while (42) {
-		sent = write_socket(cs->fd, buf, len);
-		if (sent == len)
-			break;
-		if (cs->fd > 0) {
-			LOGWARNING("Upstream pool failed, attempting reconnect while caching messages");
-			Close(cs->fd);
-		}
-		do
-			sleep(5);
-		while (!connect_upstream(cs));
-	}
-out:
-	free(buf);
-}
-
-static void ping_upstream(cdata_t *cdata)
-{
-	char *buf;
-
-	ASPRINTF(&buf, "{\"method\":\"ping\"}\n");
-	ckmsgq_add(cdata->upstream_sends, buf);
-}
-
-static void *urecv_process(void __maybe_unused *arg)
-{
-	cdata_t *cdata = fdcxpool.cdata;
-	connsock_t *cs = &cdata->upstream_cs;
-	bool alive = true;
-
-	rename_proc("ureceiver");
-
-	pthread_detach(pthread_self());
-
-	while (42) {
-		yyjson_mut_val *root;
-		yyjson_mut_doc *doc;
-		const char *method;
-		float timeout = 5;
-		yyjson_doc *idoc;
-		int ret;
-
-		cksem_wait(&cs->sem);
-		ret = read_socket_line(cs, &timeout);
-		if (ret < 1) {
-			ping_upstream(cdata);
-			if (likely(!ret)) {
-				LOGDEBUG("No message from upstream pool");
-			} else {
-				LOGNOTICE("Failed to read from upstream pool");
-				alive = false;
-			}
-			goto nomsg;
-		}
-		alive = true;
-		idoc = yyjson_read(cs->buf, strlen(cs->buf), 0);
-		if (unlikely(!idoc)) {
-			LOGWARNING("Received non-json msg from upstream pool %s",
-				   cs->buf);
-			goto nomsg;
-		}
-		doc = yyjson_doc_mut_copy(idoc, &ckyyalc);
-		yyjson_doc_free(idoc);
-		root = yyjson_mut_doc_get_root(doc);
-		method = yyjson_mut_get_str(yyjson_mut_obj_get(root, "method"));
-		if (unlikely(!method)) {
-			LOGWARNING("Failed to find method from upstream pool json %s",
-				   cs->buf);
-			goto decref;
-		}
-		if (!safecmp(method, stratum_msgs[SM_TRANSACTIONS]))
-			parse_upstream_txns(root);
-		else if (!safecmp(method, stratum_msgs[SM_AUTHRESULT]))
-			parse_upstream_auth(root);
-		else if (!safecmp(method, stratum_msgs[SM_WORKINFO]))
-			parse_upstream_workinfo(root);
-		else if (!safecmp(method, stratum_msgs[SM_BLOCK]))
-			parse_upstream_block(doc, root);
-		else if (!safecmp(method, stratum_msgs[SM_REQTXNS]))
-			parse_upstream_reqtxns(root);
-		else if (!safecmp(method, "pong"))
-			LOGDEBUG("Received upstream pong");
-		else
-			LOGWARNING("Unrecognised upstream method %s", method);
-decref:
-		yyjson_mut_doc_free(doc);
-nomsg:
-		cksem_post(&cs->sem);
-
-		if (!alive)
-			sleep(5);
-	}
-	return NULL;
-}
-
-static bool setup_upstream(cdata_t *cdata)
-{
-	connsock_t *cs = &cdata->upstream_cs;
-	bool ret = false;
-	pthread_t pth;
-
-	if (!fdcxpool.upstream) {
-		LOGEMERG("No upstream server set in remote trusted server mode");
-		goto out;
-	}
-	if (!extract_sockaddr(fdcxpool.upstream, &cs->url, &cs->port)) {
-		LOGEMERG("Failed to extract upstream address from %s", fdcxpool.upstream);
-		goto out;
-	}
-
-	cksem_init(&cs->sem);
-	cksem_post(&cs->sem);
-
-	while (!connect_upstream(cs))
-		cksleep_ms(5000);
-
-	create_pthread(&pth, urecv_process, NULL);
-	cdata->upstream_sends = create_ckmsgq("usender", &usend_process);
-	ret = true;
-out:
-	return ret;
-}
 
 static void client_yymessage_processor(yyjson_mut_doc *doc)
 {
 	cdata_t *cdata = fdcxpool.cdata;
-	client_instance_t *client;
 	yyjson_mut_val *root;
 	int64_t client_id;
 
@@ -1750,33 +1067,6 @@ static void client_yymessage_processor(yyjson_mut_doc *doc)
 	/* Extract the client id from the json message and remove its entry */
 	client_id = yyjson_mut_get_num(yyjson_mut_obj_get(root, "client_id"));
 	yyjson_mut_obj_remove_key(root, "client_id");
-	/* Put client_id back in for a passthrough subclient, passing its
-	 * upstream client_id instead of the passthrough's. */
-	if (subclient(client_id))
-		yyjson_mut_obj_add_sint(doc, root, "client_id", client_id & 0xffffffffll);
-
-	/* Flag redirector clients once they've been authorised */
-	if (fdcxpool.redirector && (client = ref_client_by_id(cdata, client_id))) {
-		yyjson_mut_val *method_val = yyjson_mut_obj_get(root, "node.method");
-		const char *method = yyjson_mut_get_str(method_val);
-
-		if (!safecmp(method, stratum_msgs[SM_AUTHRESULT])) {
-			bool authorised = yyjson_mut_is_true(
-				yyjson_mut_obj_get(root, "result"));
-
-			ck_wlock(&cdata->lock);
-			/* Only pre-authorisation request IDs are unsafe. Preserve
-			 * in-flight submits across a successful re-authorisation. */
-			if (!client->authorised && authorised)
-				__free_redir_shares(cdata, client);
-			/* Once any worker authorises successfully, a later failed
-			 * re-authentication must not revoke redirect eligibility. */
-			if (!client->redirected && authorised)
-				client->authorised = true;
-			ck_wunlock(&cdata->lock);
-		}
-		dec_instance_ref(cdata, client);
-	}
 	send_client_yyjson(cdata, client_id, doc);
 }
 
@@ -1794,20 +1084,6 @@ void _connector_add_yymessage(yyjson_mut_doc *doc, const char *file,
 	ckmsgq_add(cdata->cympq, doc);
 }
 
-/* Send the passthrough the terminate node.method */
-static void drop_passthrough_client(cdata_t *cdata, const int64_t id)
-{
-	int64_t client_id;
-	char *msg;
-
-	LOGINFO("Asked to drop passthrough client %"PRId64", forwarding to passthrough", id);
-	client_id = id & 0xffffffffll;
-	/* We have a direct connection to the passthrough's connector so we
-	 * can send it any regular commands. */
-	ASPRINTF(&msg, "dropclient=%"PRId64"\n", client_id);
-	send_client(cdata, id, msg);
-}
-
 char *connector_stats(void *data, const int runtime)
 {
 	yyjson_mut_doc *doc = yyjson_mut_doc_new(&ckyyalc);
@@ -1821,7 +1097,6 @@ char *connector_stats(void *data, const int runtime)
 
 	yyjson_mut_doc_set_root(doc, root);
 
-	/* If called in passthrough mode we log stats instead of the stratifier */
 	if (runtime)
 		yyjson_mut_obj_add_int(doc, root, "runtime", runtime);
 
@@ -1874,10 +1149,7 @@ char *connector_stats(void *data, const int runtime)
 
 	buf = yyjson_mut_write(doc, 0, NULL);
 	yyjson_mut_doc_free(doc);
-	if (runtime)
-		LOGNOTICE("Passthrough:%s", buf);
-	else
-		LOGNOTICE("Connector stats: %s", buf);
+	LOGNOTICE("Connector stats: %s", buf);
 	return buf;
 }
 
@@ -1894,25 +1166,11 @@ void connector_send_fd(const int fdno, const int sockd)
 static void connector_loop(proc_instance_t *pi, cdata_t *cdata)
 {
 	unix_msg_t *umsg = NULL;
-	time_t last_stats;
 	int64_t client_id;
 	int ret = 0;
 	char *buf;
 
-	last_stats = cdata->start_time;
-
 retry:
-	if (fdcxpool.passthrough) {
-		time_t diff = time(NULL);
-
-		if (diff - last_stats >= 60) {
-			last_stats = diff;
-			diff -= cdata->start_time;
-			buf = connector_stats(cdata, diff);
-			dealloc(buf);
-		}
-	}
-
 	if (umsg) {
 		Close(umsg->sockd);
 		free(umsg->buf);
@@ -1943,11 +1201,6 @@ retry:
 			LOGDEBUG("Connector failed to parse dropclient command: %s", buf);
 			goto retry;
 		}
-		/* A passthrough client */
-		if (subclient(client_id)) {
-			drop_passthrough_client(cdata, client_id);
-			goto retry;
-		}
 		client = ref_client_by_id(cdata, client_id);
 		if (unlikely(!client)) {
 			LOGINFO("Connector failed to find client id %"PRId64" to drop", client_id);
@@ -1976,8 +1229,6 @@ retry:
 	} else if (cmdmatch(buf, "reject")) {
 		LOGDEBUG("Connector received reject signal");
 		cdata->accept = false;
-		if (fdcxpool.passthrough)
-			drop_all_clients(cdata);
 	} else if (cmdmatch(buf, "stats")) {
 		char *msg;
 
@@ -1986,32 +1237,12 @@ retry:
 		send_unix_msg(umsg->sockd, msg);
 	} else if (cmdmatch(buf, "loglevel")) {
 		sscanf(buf, "loglevel=%d", &fdcxpool.loglevel);
-	} else if (cmdmatch(buf, "passthrough")) {
-		client_instance_t *client;
-
-		ret = sscanf(buf, "passthrough=%"PRId64, &client_id);
-		if (ret < 0) {
-			LOGDEBUG("Connector failed to parse passthrough command: %s", buf);
-			goto retry;
-		}
-		client = ref_client_by_id(cdata, client_id);
-		if (unlikely(!client)) {
-			LOGINFO("Connector failed to find client id %"PRId64" to pass through", client_id);
-			goto retry;
-		}
-		passthrough_client(cdata, client);
-		dec_instance_ref(cdata, client);
 	} else if (cmdmatch(buf, "getxfd")) {
 		int fdno = -1;
 
 		sscanf(buf, "getxfd%d", &fdno);
 		if (fdno > -1 && fdno < fdcxpool.serverurls)
 			send_fd(cdata->serverfd[fdno], umsg->sockd);
-	} else if (cmdmatch(buf, "remote")) {
-		int64_t client = -1;
-
-		sscanf(buf, "remote=%ld", &client);
-		add_remote_client(cdata, client);
 	} else
 		LOGWARNING("Unhandled connector message: %s", buf);
 	goto retry;
@@ -2086,9 +1317,6 @@ void *connector(void *arg)
 
 
 	cdata->cympq = create_ckmsgq("cympq", &client_yymessage_processor);
-
-	if (fdcxpool.remote && !setup_upstream(cdata))
-		goto out;
 
 	cklock_init(&cdata->lock);
 	cdata->pi = pi;

@@ -93,12 +93,6 @@ struct genwork {
 	yyjson_val *gbtroot;
 };
 
-void parse_remote_txns(yyjson_mut_val *val);
-#define parse_upstream_txns(val) parse_remote_txns(val)
-void parse_upstream_auth(yyjson_mut_val *val);
-void parse_upstream_workinfo(yyjson_mut_val *val);
-void parse_upstream_block(yyjson_mut_doc *doc, yyjson_mut_val *val);
-void parse_upstream_reqtxns(yyjson_mut_val *val);
 char *stratifier_stats(void *data);
 void stratifier_shutdown_ipc(void);
 void _stratifier_add_yyrecv(yyjson_mut_doc *doc, const char *file, const char *func, const int line);

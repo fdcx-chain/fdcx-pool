@@ -925,102 +925,9 @@ static void ssend_bulk_prepend(sdata_t *sdata, ckmsg_t *bulk_send, const int mes
 }
 
 /* Send a yyjson doc msg to an upstream trusted remote server */
-static void upstream_yyjson(yyjson_mut_doc *doc)
-{
-	char *msg = yyjson_mut_write(doc, YYJSON_WRITE_NEWLINE_AT_END, NULL);
-
-	/* Connector absorbs and frees msg */
-	connector_upstream_msg(msg);
-}
 
 /* Upstream a yyjson doc msgtype, duplicating the doc */
-static void upstream_yydoc_msgtype(yyjson_mut_doc *doc, const int msg_type)
-{
-	yyjson_mut_doc *copy = yyjson_mut_doc_mut_copy(doc, &ckyyalc);
-	yyjson_mut_val *root = yyjson_mut_doc_get_root(copy);
 
-	yyjson_mut_obj_add_strcpy(copy, root, "method", stratum_msgs[msg_type]);
-	upstream_yyjson(copy);
-	yyjson_mut_doc_free(copy);
-}
-
-static void send_node_workinfo(sdata_t *sdata, const workbase_t *wb)
-{
-	yyjson_mut_doc *wb_doc = yyjson_mut_doc_new(&ckyyalc);
-	yyjson_mut_val *wb_val = yyjson_mut_obj(wb_doc);
-	stratum_instance_t *client;
-	ckmsg_t *bulk_send = NULL;
-	int messages = 0;
-
-	yyjson_mut_doc_set_root(wb_doc, wb_val);
-
-	yyjson_mut_obj_add_int(wb_doc, wb_val, "jobid", wb->mapped_id);
-	yyjson_mut_obj_add_strcpy(wb_doc, wb_val, "target", wb->target);
-	yyjson_mut_obj_add_real(wb_doc, wb_val, "diff", wb->diff);
-	yyjson_mut_obj_add_int(wb_doc, wb_val, "version", wb->version);
-	yyjson_mut_obj_add_int(wb_doc, wb_val, "curtime", wb->curtime);
-	yyjson_mut_obj_add_strcpy(wb_doc, wb_val, "prevhash", wb->prevhash);
-	yyjson_mut_obj_add_strcpy(wb_doc, wb_val, "ntime", wb->ntime);
-	yyjson_mut_obj_add_strcpy(wb_doc, wb_val, "bbversion", wb->bbversion);
-	yyjson_mut_obj_add_strcpy(wb_doc, wb_val, "nbit", wb->nbit);
-	yyjson_mut_obj_add_int(wb_doc, wb_val, "coinbasevalue", wb->coinbasevalue);
-	yyjson_mut_obj_add_int(wb_doc, wb_val, "height", wb->height);
-	yyjson_mut_obj_add_strcpy(wb_doc, wb_val, "flags", wb->flags);
-	yyjson_mut_obj_add_int(wb_doc, wb_val, "txns", wb->txns);
-	yyjson_mut_obj_add_strcpy(wb_doc, wb_val, "txn_hashes", wb->txn_hashes);
-	yyjson_mut_obj_add_int(wb_doc, wb_val, "merkles", wb->merkles);
-	yyjson_mut_obj_add_val(wb_doc, wb_val, "merklehash",
-			       yyjson_mut_val_mut_copy(wb_doc, yyjson_mut_doc_get_root(wb->yymerkle_doc)));
-	yyjson_mut_obj_add_strcpy(wb_doc, wb_val, "coinb1", wb->coinb1);
-	yyjson_mut_obj_add_int(wb_doc, wb_val, "enonce1varlen", wb->enonce1varlen);
-	yyjson_mut_obj_add_int(wb_doc, wb_val, "enonce2varlen", wb->enonce2varlen);
-	yyjson_mut_obj_add_int(wb_doc, wb_val, "coinb1len", wb->coinb1len);
-	yyjson_mut_obj_add_int(wb_doc, wb_val, "coinb2len", wb->coinb2len);
-	yyjson_mut_obj_add_strcpy(wb_doc, wb_val, "coinb2", wb->coinb2);
-
-	ck_rlock(&sdata->instance_lock);
-	DL_FOREACH2(sdata->node_instances, client, node_next) {
-		yyjson_mut_doc *doc = yyjson_mut_doc_mut_copy(wb_doc, &ckyyalc);
-		yyjson_mut_val *root = yyjson_mut_doc_get_root(doc);
-		ckmsg_t *client_msg;
-		smsg_t *msg;
-
-		yyjson_mut_obj_add_strcpy(doc, root, "node.method", stratum_msgs[SM_WORKINFO]);
-		client_msg = ckalloc(sizeof(ckmsg_t));
-		msg = ckzalloc(sizeof(smsg_t));
-		msg->doc = doc;
-		msg->client_id = client->id;
-		client_msg->data = msg;
-		DL_APPEND(bulk_send, client_msg);
-		messages++;
-	}
-	DL_FOREACH2(sdata->remote_instances, client, remote_next) {
-		yyjson_mut_doc *doc = yyjson_mut_doc_mut_copy(wb_doc, &ckyyalc);
-		yyjson_mut_val *root = yyjson_mut_doc_get_root(doc);
-		ckmsg_t *client_msg;
-		smsg_t *msg;
-
-		yyjson_mut_obj_add_strcpy(doc, root, "method", stratum_msgs[SM_WORKINFO]);
-		client_msg = ckalloc(sizeof(ckmsg_t));
-		msg = ckzalloc(sizeof(smsg_t));
-		msg->doc = doc;
-		msg->client_id = client->id;
-		client_msg->data = msg;
-		DL_APPEND(bulk_send, client_msg);
-		messages++;
-	}
-	ck_runlock(&sdata->instance_lock);
-
-	if (fdcxpool.remote)
-		upstream_yydoc_msgtype(wb_doc, SM_WORKINFO);
-
-	yyjson_mut_doc_free(wb_doc);
-
-	if (bulk_send) {
-		LOGINFO("Sending workinfo to mining nodes");
-		ssend_bulk_append(sdata, bulk_send, messages);
-	}
-}
 
 static yyjson_mut_doc *generate_workinfo(const workbase_t *wb, const char *func)
 {
@@ -1049,12 +956,6 @@ static yyjson_mut_doc *generate_workinfo(const workbase_t *wb, const char *func)
 	yyjson_mut_obj_add_strcpy(doc, val, "createcode", func);
 	yyjson_mut_obj_add_strcpy(doc, val, "createinet", fdcxpool.serverurl[0]);
 	return doc;
-}
-
-static void send_workinfo(sdata_t *sdata, const workbase_t *wb)
-{
-	if (!fdcxpool.proxy)
-		send_node_workinfo(sdata, wb);
 }
 
 /* Entered with instance_lock held, make sure wb can't be pulled from us */
@@ -1210,9 +1111,6 @@ static void add_base(sdata_t *sdata, workbase_t *wb, bool *new_block)
 
 	if (*new_block)
 		purge_share_hashtable(sdata, wb->id);
-
-	if (!fdcxpool.passthrough)
-		send_workinfo(sdata, wb);
 }
 
 static void broadcast_ping(sdata_t *sdata);
@@ -1294,51 +1192,6 @@ static bool add_txn(sdata_t *sdata, txntable_t **txns, const char *hash,
 	return true;
 }
 
-static void send_node_transactions(sdata_t *sdata, yyjson_mut_doc *txn_doc)
-{
-	stratum_instance_t *client;
-	ckmsg_t *bulk_send = NULL;
-	ckmsg_t *client_msg;
-	yyjson_mut_val *root;
-	yyjson_mut_doc *doc;
-	int messages = 0;
-	smsg_t *msg;
-
-	ck_rlock(&sdata->instance_lock);
-	DL_FOREACH2(sdata->node_instances, client, node_next) {
-		doc = yyjson_mut_doc_mut_copy(txn_doc, &ckyyalc);
-		root = yyjson_mut_doc_get_root(doc);
-		yyjson_mut_obj_add_strcpy(doc, root, "node.method", stratum_msgs[SM_TRANSACTIONS]);
-		client_msg = ckalloc(sizeof(ckmsg_t));
-		msg = ckzalloc(sizeof(smsg_t));
-		msg->doc = doc;
-		msg->client_id = client->id;
-		client_msg->data = msg;
-		DL_APPEND(bulk_send, client_msg);
-		messages++;
-	}
-	DL_FOREACH2(sdata->remote_instances, client, remote_next) {
-		doc = yyjson_mut_doc_mut_copy(txn_doc, &ckyyalc);
-		root = yyjson_mut_doc_get_root(doc);
-		yyjson_mut_obj_add_strcpy(doc, root, "method", stratum_msgs[SM_TRANSACTIONS]);
-		client_msg = ckalloc(sizeof(ckmsg_t));
-		msg = ckzalloc(sizeof(smsg_t));
-		msg->doc = doc;
-		msg->client_id = client->id;
-		client_msg->data = msg;
-		DL_APPEND(bulk_send, client_msg);
-		messages++;
-	}
-	ck_runlock(&sdata->instance_lock);
-
-	if (fdcxpool.remote)
-		upstream_yydoc_msgtype(txn_doc, SM_TRANSACTIONS);
-
-	if (bulk_send) {
-		LOGINFO("Sending transactions to mining nodes");
-		ssend_bulk_append(sdata, bulk_send, messages);
-	}
-}
 
 static void submit_transaction_array(yyjson_mut_val *arr)
 {
@@ -1404,14 +1257,6 @@ static void update_txns(sdata_t *sdata, txntable_t *txns, bool local)
 		added++;
 	}
 	ck_wunlock(&sdata->txn_lock);
-
-	if (added) {
-		yyjson_mut_val *root = yyjson_mut_obj(doc);
-
-		yyjson_mut_obj_add_val(doc, root, "transaction", txn_array);
-		yyjson_mut_doc_set_root(doc, root);
-		send_node_transactions(sdata, doc);
-	}
 
 	/* Submit transactions to bitcoind again when we're purging them in
 	 * case they've been removed from its mempool as well and we need them
@@ -1687,389 +1532,7 @@ out:
 #define SSEND_PREPEND	0
 #define SSEND_APPEND	1
 
-/* Downstream a json message to all remote servers except for the one matching
- * client_id */
-static void downstream_yydoc(sdata_t *sdata, yyjson_mut_doc *val, const int64_t client_id,
-			     const int prio)
-{
-	stratum_instance_t *client;
-	ckmsg_t *bulk_send = NULL;
-	int messages = 0;
 
-	ck_rlock(&sdata->instance_lock);
-	DL_FOREACH2(sdata->remote_instances, client, remote_next) {
-		ckmsg_t *client_msg;
-		smsg_t *msg;
-
-		/* Don't send remote workinfo back to same remote */
-		if (client->id == client_id)
-			continue;
-		client_msg = ckalloc(sizeof(ckmsg_t));
-		msg = ckzalloc(sizeof(smsg_t));
-		msg->doc = yyjson_mut_doc_mut_copy(val, &ckyyalc);
-		msg->client_id = client->id;
-		client_msg->data = msg;
-		DL_APPEND(bulk_send, client_msg);
-		messages++;
-	}
-	ck_runlock(&sdata->instance_lock);
-
-	if (bulk_send) {
-		LOGINFO("Sending json to %d remote servers", messages);
-		switch (prio) {
-			case SSEND_PREPEND:
-				ssend_bulk_prepend(sdata, bulk_send, messages);
-				break;
-			case SSEND_APPEND:
-				ssend_bulk_append(sdata, bulk_send, messages);
-				break;
-		}
-	}
-}
-
-/* Find any transactions that are missing from our transaction table during
- * rebuild_txns by requesting their data from another server. */
-/* Takes a doc whose root is an array of the missing hashes, wrapping it into
- * a request object. Does not free the doc. */
-static void request_txns(sdata_t *sdata, yyjson_mut_doc *doc)
-{
-	yyjson_mut_val *val = yyjson_mut_obj(doc);
-
-	yyjson_mut_obj_add_val(doc, val, "hash", yyjson_mut_doc_get_root(doc));
-	yyjson_mut_doc_set_root(doc, val);
-	if (fdcxpool.remote)
-		upstream_yydoc_msgtype(doc, SM_REQTXNS);
-	else if (fdcxpool.node) {
-		/* Nodes have no way to signal upstream pool yet */
-	} else {
-		/* We don't know which remote sent the transaction hash so ask
-		 * all of them for it */
-		yyjson_mut_obj_add_strcpy(doc, val, "method", stratum_msgs[SM_REQTXNS]);
-		downstream_yydoc(sdata, doc, 0, SSEND_APPEND);
-	}
-}
-
-/* Rebuilds transactions from txnhashes to be able to construct wb_merkle_bins
- * on remote workbases */
-static bool rebuild_txns(sdata_t *sdata, workbase_t *wb)
-{
-	const char *hashes = wb->txn_hashes;
-	yyjson_mut_val *txn_array, *missing_txns;
-	yyjson_mut_doc *doc, *mdoc;
-	char hash[68] = {};
-	bool ret = false;
-	txntable_t *txns;
-	int i, len = 0;
-
-	/* We'll only see this on testnet now */
-	if (unlikely(!wb->txns)) {
-		ret = true;
-		goto out;
-	}
-	if (likely(hashes))
-		len = strlen(hashes);
-	if (!hashes || !len)
-		goto out;
-
-	/* Use 64 bit arithmetic here as a remotely supplied txn count could
-	 * otherwise overflow the multiplication and defeat this check */
-	if (unlikely((int64_t)wb->txns * 65 > len)) {
-		LOGERR("Truncated transactions in rebuild_txns only %d long", len);
-		goto out;
-	}
-	ret = true;
-	doc = yyjson_mut_doc_new(&ckyyalc);
-	txn_array = yyjson_mut_arr(doc);
-	mdoc = yyjson_mut_doc_new(&ckyyalc);
-	missing_txns = yyjson_mut_arr(mdoc);
-	yyjson_mut_doc_set_root(mdoc, missing_txns);
-
-	for (i = 0; i < wb->txns; i++) {
-		yyjson_mut_val *txn_val = NULL;
-		txntable_t *txn;
-		char *data;
-
-		memcpy(hash, hashes + i * 65, 64);
-
-		ck_wlock(&sdata->txn_lock);
-		HASH_FIND_STR(sdata->txns, hash, txn);
-		if (likely(txn)) {
-			txn->refcount = REFCOUNT_REMOTE;
-			txn->seen = true;
-			txn_val = yyjson_mut_pack_val(doc, "{ss,ss}",
-				   "hash", hash, "data", txn->data);
-			yyjson_mut_arr_append(txn_array, txn_val);
-		}
-		ck_wunlock(&sdata->txn_lock);
-
-		if (likely(txn_val))
-			continue;
-		/* See if we can find it in our local bitcoind */
-		data = generator_get_txn(hash);
-		if (!data) {
-			yyjson_mut_arr_add_strcpy(mdoc, missing_txns, hash);
-			ret = false;
-			continue;
-		}
-
-		/* We've found it, let's add it to the table */
-		ck_wlock(&sdata->txn_lock);
-		/* One last check in case it got added while we dropped the lock */
-		HASH_FIND_STR(sdata->txns, hash, txn);
-		if (likely(!txn)) {
-			txn = ckzalloc(sizeof(txntable_t));
-			memcpy(txn->hash, hash, 65);
-			txn->data = data;
-			HASH_ADD_STR(sdata->txns, hash, txn);
-			sdata->txns_generated++;
-		} else {
-			free(data);
-		}
-		txn->refcount = REFCOUNT_REMOTE;
-		txn->seen = true;
-		txn_val = yyjson_mut_pack_val(doc, "{ss,ss}",
-			   "hash", hash, "data", txn->data);
-		yyjson_mut_arr_append(txn_array, txn_val);
-		ck_wunlock(&sdata->txn_lock);
-	}
-
-	if (ret) {
-		yyjson_doc *idoc;
-
-		wb->incomplete = false;
-		LOGINFO("Rebuilt txns into workbase with %d transactions", i);
-		/* This structure is regenerated so free its ram */
-		dealloc(wb->txn_hashes);
-		yyjson_mut_doc_set_root(doc, txn_array);
-		idoc = yyjson_mut_doc_imut_copy(doc, &ckyyalc);
-		txns = wb_merkle_bin_txns(sdata, wb, yyjson_doc_get_root(idoc), false);
-		yyjson_doc_free(idoc);
-		if (likely(txns))
-			update_txns(sdata, txns, false);
-	} else {
-		if (!sdata->wbincomplete) {
-			sdata->wbincomplete = true;
-			if (fdcxpool.proxy)
-				LOGWARNING("Unable to rebuild transactions to create workinfo, ignore displayed hashrate");
-		}
-		LOGINFO("Failed to find all txns in rebuild_txns");
-		request_txns(sdata, mdoc);
-	}
-
-	yyjson_mut_doc_free(doc);
-	yyjson_mut_doc_free(mdoc);
-out:
-	return ret;
-}
-
-/* Remote workbases are keyed by the combined values of wb->id and
- * wb->client_id to prevent collisions in the unlikely event two remote
- * servers are generating the same workbase ids. */
-static void __add_to_remote_workbases(sdata_t *sdata, workbase_t *wb)
-{
-	HASH_ADD(hh, sdata->remote_workbases, id, sizeof(int64_t) * 2, wb);
-}
-
-static void add_remote_base(sdata_t *sdata, workbase_t *wb)
-{
-	stratum_instance_t *client;
-	ckmsg_t *bulk_send = NULL;
-	workbase_t *tmp, *tmpa;
-	yyjson_mut_doc *val;
-	yyjson_mut_val *vroot;
-	int messages = 0;
-	int64_t skip;
-
-	ts_realtime(&wb->gentime);
-
-	ck_wlock(&sdata->workbase_lock);
-	sdata->workbases_generated++;
-	wb->mapped_id = sdata->workbase_id++;
-	HASH_ITER(hh, sdata->remote_workbases, tmp, tmpa) {
-		if (HASH_COUNT(sdata->remote_workbases) < 3)
-			break;
-		if (wb == tmp)
-			continue;
-		if (tmp->readcount)
-			continue;
-		/*  Age old workbases older than 10 minutes old */
-		if (tmp->gentime.tv_sec < wb->gentime.tv_sec - 600) {
-			HASH_DEL(sdata->remote_workbases, tmp);
-			ck_wunlock(&sdata->workbase_lock);
-
-			clear_workbase(tmp);
-
-			ck_wlock(&sdata->workbase_lock);
-		}
-	}
-	__add_to_remote_workbases(sdata, wb);
-	ck_wunlock(&sdata->workbase_lock);
-
-	val = generate_workinfo(wb, __func__);
-	vroot = yyjson_mut_doc_get_root(val);
-
-	/* Set jobid with mapped id for other nodes and remotes */
-	yyjson_mut_obj_put(vroot, yyjson_mut_str(val, "jobid"), yyjson_mut_sint(val, wb->mapped_id));
-
-	/* Replace workinfoid to mapped id */
-	yyjson_mut_obj_put(vroot, yyjson_mut_str(val, "workinfoid"), yyjson_mut_sint(val, wb->mapped_id));
-
-	/* Strip unnecessary fields and add extra fields needed */
-	yyjson_mut_obj_put(vroot, yyjson_mut_str(val, "txns"), yyjson_mut_int(val, wb->txns));
-	yyjson_mut_obj_put(vroot, yyjson_mut_str(val, "txn_hashes"), yyjson_mut_strcpy(val, wb->txn_hashes));
-	yyjson_mut_obj_put(vroot, yyjson_mut_str(val, "merkles"), yyjson_mut_int(val, wb->merkles));
-
-	skip = subclient(wb->client_id);
-
-	/* Send a copy of this to all OTHER remote trusted servers as well */
-	ck_rlock(&sdata->instance_lock);
-	DL_FOREACH2(sdata->remote_instances, client, remote_next) {
-		yyjson_mut_doc *doc;
-		yyjson_mut_val *root;
-		ckmsg_t *client_msg;
-		smsg_t *msg;
-
-		/* Don't send remote workinfo back to the source remote */
-		if (client->id == wb->client_id)
-			continue;
-		doc = yyjson_mut_doc_mut_copy(val, &ckyyalc);
-		root = yyjson_mut_doc_get_root(doc);
-		yyjson_mut_obj_add_strcpy(doc, root, "method", stratum_msgs[SM_WORKINFO]);
-		client_msg = ckalloc(sizeof(ckmsg_t));
-		msg = ckzalloc(sizeof(smsg_t));
-		msg->doc = doc;
-		msg->client_id = client->id;
-		client_msg->data = msg;
-		DL_APPEND(bulk_send, client_msg);
-		messages++;
-	}
-	DL_FOREACH2(sdata->node_instances, client, node_next) {
-		yyjson_mut_doc *doc;
-		yyjson_mut_val *root;
-		ckmsg_t *client_msg;
-		smsg_t *msg;
-
-		/* Don't send node workinfo back to the source node */
-		if (client->id == skip)
-			continue;
-		doc = yyjson_mut_doc_mut_copy(val, &ckyyalc);
-		root = yyjson_mut_doc_get_root(doc);
-		yyjson_mut_obj_add_strcpy(doc, root, "node.method", stratum_msgs[SM_WORKINFO]);
-		client_msg = ckalloc(sizeof(ckmsg_t));
-		msg = ckzalloc(sizeof(smsg_t));
-		msg->doc = doc;
-		msg->client_id = client->id;
-		client_msg->data = msg;
-		DL_APPEND(bulk_send, client_msg);
-		messages++;
-	}
-	ck_runlock(&sdata->instance_lock);
-
-	yyjson_mut_doc_free(val);
-
-	if (bulk_send) {
-		LOGINFO("Sending remote workinfo to %d other remote servers", messages);
-		ssend_bulk_append(sdata, bulk_send, messages);
-	}
-}
-
-static void add_node_base(yyjson_mut_val *val, bool trusted, int64_t client_id)
-{
-	workbase_t *wb = ckzalloc(sizeof(workbase_t));
-	sdata_t *sdata = fdcxpool.sdata;
-	bool new_block = false;
-	char header[272];
-
-	/* This is the client id if this workbase came from a remote trusted
-	 * server. */
-	wb->client_id = client_id;
-
-	/* Some of these fields are empty when running as a remote trusted
-	 * server receiving other workinfos from the upstream pool */
-	yyjson_mut_obj_int64cpy(&wb->id, val, "jobid");
-	yyjson_mut_obj_strncpy(wb->target, val, "target", sizeof(wb->target));
-	yyjson_mut_obj_dblcpy(&wb->diff, val, "diff");
-	yyjson_mut_obj_uintcpy(&wb->version, val, "version");
-	yyjson_mut_obj_uintcpy(&wb->curtime, val, "curtime");
-	yyjson_mut_obj_strncpy(wb->prevhash, val, "prevhash", sizeof(wb->prevhash));
-	yyjson_mut_obj_strncpy(wb->ntime, val, "ntime", sizeof(wb->ntime));
-	sscanf(wb->ntime, "%x", &wb->ntime32);
-	yyjson_mut_obj_strncpy(wb->bbversion, val, "bbversion", sizeof(wb->bbversion));
-	yyjson_mut_obj_strncpy(wb->nbit, val, "nbit", sizeof(wb->nbit));
-	yyjson_mut_obj_uint64cpy(&wb->coinbasevalue, val, "coinbasevalue");
-	yyjson_mut_obj_intcpy(&wb->height, val, "height");
-	yyjson_mut_obj_strdup(&wb->flags, val, "flags");
-
-	yyjson_mut_obj_intcpy(&wb->txns, val, "txns");
-	yyjson_mut_obj_strdup(&wb->txn_hashes, val, "txn_hashes");
-	if (!fdcxpool.proxy) {
-		/* This is a workbase from a trusted remote */
-		yyjson_mut_obj_intcpy(&wb->merkles, val, "merkles");
-		/* merklehash and merklebin are fixed size arrays of 16
-		 * entries so reject rather than overrun them */
-		if (unlikely(wb->merkles < 0 || wb->merkles > 16)) {
-			LOGWARNING("Node base with invalid merkles %d", wb->merkles);
-			clear_workbase(wb);
-			return;
-		}
-		if (!rebuild_txns(sdata, wb))
-			wb->incomplete = true;
-	} else {
-		if (!rebuild_txns(sdata, wb)) {
-			clear_workbase(wb);
-			return;
-		}
-	}
-	yyjson_mut_obj_strdup(&wb->coinb1, val, "coinb1");
-	yyjson_mut_obj_intcpy(&wb->coinb1len, val, "coinb1len");
-	yyjson_mut_obj_strdup(&wb->coinb2, val, "coinb2");
-	yyjson_mut_obj_intcpy(&wb->coinb2len, val, "coinb2len");
-	/* Bound the coinbase allocations against absurd values */
-	if (unlikely(wb->coinb1len < 0 || wb->coinb2len < 0 ||
-		     wb->coinb1len > MAX_COINBASE_LEN || wb->coinb2len > MAX_COINBASE_LEN)) {
-		LOGWARNING("Node base with invalid coinb1len %d coinb2len %d",
-			   wb->coinb1len, wb->coinb2len);
-		clear_workbase(wb);
-		return;
-	}
-	wb->coinb1bin = ckzalloc(wb->coinb1len);
-	hex2bin(wb->coinb1bin, wb->coinb1, wb->coinb1len);
-	wb->coinb2bin = ckzalloc(wb->coinb2len);
-	hex2bin(wb->coinb2bin, wb->coinb2, wb->coinb2len);
-	yyjson_mut_obj_intcpy(&wb->enonce1varlen, val, "enonce1varlen");
-	yyjson_mut_obj_intcpy(&wb->enonce2varlen, val, "enonce2varlen");
-	/* These are used to size buffers when reconstructing the coinbase and
-	 * nonce2, and can only ever be configured in the 2~8 range, so reject
-	 * anything outside the possible extranonce sizes */
-	if (unlikely(wb->enonce1varlen < 0 || wb->enonce1varlen > 8 ||
-		     wb->enonce2varlen < 0 || wb->enonce2varlen > 8)) {
-		LOGWARNING("Node base with invalid enonce1varlen %d enonce2varlen %d",
-			   wb->enonce1varlen, wb->enonce2varlen);
-		clear_workbase(wb);
-		return;
-	}
-	ts_realtime(&wb->gentime);
-
-	snprintf(header, 270, "%s%s%s%s%s%s%s",
-		 wb->bbversion, wb->prevhash,
-		 "0000000000000000000000000000000000000000000000000000000000000000",
-		 wb->ntime, wb->nbit,
-		 "00000000", /* nonce */
-		 workpadding);
-	header[224] = 0;
-	LOGDEBUG("Header: %s", header);
-	hex2bin(wb->headerbin, header, 112);
-
-	/* If this is from a remote trusted server or an upstream server, add
-	 * it to the remote_workbases hashtable */
-	if (trusted)
-		add_remote_base(sdata, wb);
-	else
-		add_base(sdata, wb, &new_block);
-
-	if (new_block)
-		LOGNOTICE("Block hash changed to %s", sdata->lastswaphash);
-}
 
 /* Calculate share diff and fill in hash and swap. Need to hold workbase read count */
 static double
@@ -2132,87 +1595,12 @@ share_diff(char *coinbase, const uchar *enonce1bin, const workbase_t *wb, const 
 	return diff_from_target(hash);
 }
 
-static void add_remote_blockdata(yyjson_mut_doc *doc, yyjson_mut_val *val, const int cblen,
-				 const char *coinbase, const uchar *data)
-{
-	char *buf;
-
-	yyjson_mut_obj_add_strcpy(doc, val, "name", fdcxpool.name);
-	yyjson_mut_obj_add_int(doc, val, "cblen", cblen);
-	buf = bin2hex(coinbase, cblen);
-	yyjson_mut_obj_add_strcpy(doc, val, "coinbasehex", buf);
-	free(buf);
-	buf = bin2hex(data, 80);
-	yyjson_mut_obj_add_strcpy(doc, val, "swaphex", buf);
-	free(buf);
-}
 
 /* Entered with workbase readcount, grabs instance_lock. client_id is where the
  * block originated. */
-static void send_nodes_block(sdata_t *sdata, yyjson_mut_doc *block_doc, const int64_t client_id)
-{
-	stratum_instance_t *client;
-	ckmsg_t *bulk_send = NULL;
-	int messages = 0;
-	int64_t skip;
-
-	/* Don't send the block back to a remote node if that's where it was
-	 * found. */
-	skip = subclient(client_id);
-
-	ck_rlock(&sdata->instance_lock);
-	DL_FOREACH2(sdata->node_instances, client, node_next) {
-		yyjson_mut_doc *doc;
-		yyjson_mut_val *root;
-		ckmsg_t *client_msg;
-		smsg_t *msg;
-
-		if (client->id == skip)
-			continue;
-		doc = yyjson_mut_doc_mut_copy(block_doc, &ckyyalc);
-		root = yyjson_mut_doc_get_root(doc);
-		yyjson_mut_obj_add_strcpy(doc, root, "node.method", stratum_msgs[SM_BLOCK]);
-		client_msg = ckalloc(sizeof(ckmsg_t));
-		msg = ckzalloc(sizeof(smsg_t));
-		msg->doc = doc;
-		msg->client_id = client->id;
-		client_msg->data = msg;
-		DL_APPEND(bulk_send, client_msg);
-		messages++;
-	}
-	ck_runlock(&sdata->instance_lock);
-
-	if (bulk_send) {
-		LOGNOTICE("Sending block to %d mining nodes", messages);
-		ssend_bulk_prepend(sdata, bulk_send, messages);
-	}
-
-}
 
 
 /* Entered with workbase readcount. */
-static void send_node_block(sdata_t *sdata, const char *enonce1, const char *nonce,
-			    const char *nonce2, const uint32_t ntime32, const uint32_t version_mask,
-			    const int64_t jobid, const double diff, const int64_t client_id,
-			    const char *coinbase, const int cblen, const uchar *data)
-{
-	if (sdata->node_instances) {
-		yyjson_mut_doc *doc = yyjson_mut_doc_new(&ckyyalc);
-		yyjson_mut_val *val = yyjson_mut_obj(doc);
-
-		yyjson_mut_doc_set_root(doc, val);
-		yyjson_mut_obj_add_strcpy(doc, val, "enonce1", enonce1);
-		yyjson_mut_obj_add_strcpy(doc, val, "nonce", nonce);
-		yyjson_mut_obj_add_strcpy(doc, val, "nonce2", nonce2);
-		yyjson_mut_obj_add_uint(doc, val, "ntime32", ntime32);
-		yyjson_mut_obj_add_uint(doc, val, "version_mask", version_mask);
-		yyjson_mut_obj_add_int(doc, val, "jobid", jobid);
-		yyjson_mut_obj_add_real(doc, val, "diff", diff);
-		add_remote_blockdata(doc, val, cblen, coinbase, data);
-		send_nodes_block(sdata, doc, client_id);
-		yyjson_mut_doc_free(doc);
-	}
-}
 
 /* Process a block into a message for the generator to submit. Must hold
  * workbase readcount */
@@ -2303,31 +1691,7 @@ static workbase_t *get_workbase(sdata_t *sdata, const int64_t id)
 	return wb;
 }
 
-static workbase_t *__find_remote_workbase(sdata_t *sdata, const int64_t id, const int64_t client_id)
-{
-	int64_t lookup[2] = {id, client_id};
-	workbase_t *wb;
 
-	HASH_FIND(hh, sdata->remote_workbases, lookup, sizeof(int64_t) * 2, wb);
-	return wb;
-}
-
-static workbase_t *get_remote_workbase(sdata_t *sdata, const int64_t id, const int64_t client_id)
-{
-	workbase_t *wb;
-
-	ck_wlock(&sdata->workbase_lock);
-	wb = __find_remote_workbase(sdata, id, client_id);
-	if (wb) {
-		if (wb->incomplete)
-			wb = NULL;
-		else
-			wb->readcount++;
-	}
-	ck_wunlock(&sdata->workbase_lock);
-
-	return wb;
-}
 
 static void put_workbase(sdata_t *sdata, workbase_t *wb)
 {
@@ -2342,126 +1706,6 @@ static void put_workbase(sdata_t *sdata, workbase_t *wb)
 static void block_solve(yyjson_mut_doc *doc);
 static void block_reject(yyjson_mut_doc *doc);
 
-static void submit_node_block(sdata_t *sdata, yyjson_mut_val *val)
-{
-	char *coinbase = NULL, *enonce1 = NULL, *nonce = NULL, *nonce2 = NULL, *gbt_block,
-		*coinbasehex, *swaphex;
-	uchar *enonce1bin = NULL, hash[32], swap[80], flip32[32];
-	uint32_t ntime32, version_mask = 0;
-	char blockhash[68], cdfield[64];
-	int enonce1len, cblen = 0;
-	workbase_t *wb = NULL;
-	yyjson_mut_doc *doc;
-	double diff;
-	ts_t ts_now;
-	int64_t id;
-	bool ret;
-
-	if (unlikely(!yyjson_mut_obj_get_string(&enonce1, val, "enonce1"))) {
-		LOGWARNING("Failed to get enonce1 from node method block");
-		goto out;
-	}
-	if (unlikely(!yyjson_mut_obj_get_string(&nonce, val, "nonce"))) {
-		LOGWARNING("Failed to get nonce from node method block");
-		goto out;
-	}
-	if (unlikely(!yyjson_mut_obj_get_string(&nonce2, val, "nonce2"))) {
-		LOGWARNING("Failed to get nonce2 from node method block");
-		goto out;
-	}
-	if (unlikely(!yyjson_mut_obj_get_uint32(&ntime32, val, "ntime32"))) {
-		LOGWARNING("Failed to get ntime32 from node method block");
-		goto out;
-	}
-	if (unlikely(!yyjson_mut_obj_get_int64(&id, val, "jobid"))) {
-		LOGWARNING("Failed to get jobid from node method block");
-		goto out;
-	}
-	if (unlikely(!yyjson_mut_obj_get_double(&diff, val, "diff"))) {
-		LOGWARNING("Failed to get diff from node method block");
-		goto out;
-	}
-
-	if (!yyjson_mut_obj_get_uint32(&version_mask, val, "version_mask")) {
-		/* No version mask is not fatal, assume it to be zero */
-		LOGINFO("No version mask in node method block");
-	}
-
-	LOGWARNING("Possible upstream block solve diff %lf !", diff);
-
-	ts_realtime(&ts_now);
-	sprintf(cdfield, "%lu,%lu", ts_now.tv_sec, ts_now.tv_nsec);
-
-	wb = get_workbase(sdata, id);
-	if (unlikely(!wb)) {
-		LOGWARNING("Failed to find workbase with jobid %"PRId64" in node method block", id);
-		goto out;
-	}
-
-	/* Get parameters if upstream pool supports them with new format */
-	yyjson_mut_obj_get_string(&coinbasehex, val, "coinbasehex");
-	yyjson_mut_obj_get_int(&cblen, val, "cblen");
-	yyjson_mut_obj_get_string(&swaphex, val, "swaphex");
-	/* cblen is the full assembled coinbase which is bounded by its two
-	 * components, so reject anything larger as corrupt or malicious */
-	if (coinbasehex && swaphex && cblen > 0 && cblen <= 2 * MAX_COINBASE_LEN) {
-		coinbase = alloca(cblen);
-		/* Reject corrupt hex rather than hashing uninitialised
-		 * alloca tails into a submitted block. */
-		if (unlikely(!hex2bin(coinbase, coinbasehex, cblen) ||
-			     !hex2bin(swap, swaphex, 80))) {
-			LOGWARNING("Invalid hex in node method block for jobid %"PRId64, id);
-			put_workbase(sdata, wb);
-			goto out;
-		}
-		fdcx_pow_hash(swap, hash);
-	} else {
-		/* Rebuild the old way if we can if the upstream pool is using
-		 * the old format only */
-		enonce1len = wb->enonce1constlen + wb->enonce1varlen;
-		enonce1bin = alloca(enonce1len);
-		if (unlikely(!hex2bin(enonce1bin, enonce1, enonce1len))) {
-			LOGWARNING("Invalid enonce1 hex in node method block for jobid %"PRId64, id);
-			put_workbase(sdata, wb);
-			goto out;
-		}
-		coinbase = alloca(wb->coinb1len + wb->enonce1constlen + wb->enonce1varlen + wb->enonce2varlen + wb->coinb2len);
-		/* Fill in the hashes */
-		share_diff(coinbase, enonce1bin, wb, nonce2, ntime32, version_mask, nonce, hash, swap, &cblen);
-	}
-
-	/* Now we have enough to assemble a block */
-	gbt_block = process_block(wb, coinbase, cblen, swap, hash, flip32, blockhash);
-	ret = local_block_submit(gbt_block, flip32, wb->height);
-
-	doc = yyjson_mut_pack("{si,ss,ss,sI,ss,ss,si,ss,sI,sf,ss,ss,ss,ss}",
-			 "height", wb->height,
-			 "blockhash", blockhash,
-			 "confirmed", "n",
-			 "workinfoid", wb->id,
-			 "enonce1", enonce1,
-			 "nonce2", nonce2,
-		         "version_mask", version_mask,
-			 "nonce", nonce,
-			 "reward", wb->coinbasevalue,
-			 "diff", diff,
-			 "createdate", cdfield,
-			 "createby", "code",
-			 "createcode", __func__,
-			 "createinet", fdcxpool.serverurl[0]);
-	put_workbase(sdata, wb);
-
-	if (ret)
-		block_solve(doc);
-	else
-		block_reject(doc);
-
-	yyjson_mut_doc_free(doc);
-out:
-	free(nonce2);
-	free(nonce);
-	free(enonce1);
-}
 
 static void update_base(sdata_t *sdata, const int prio)
 {
@@ -3887,10 +3131,6 @@ static inline bool client_active(stratum_instance_t *client)
 	return (client->authorised && !client->dropped);
 }
 
-static inline bool remote_server(stratum_instance_t *client)
-{
-	return (client->node || client->passthrough || client->trusted);
-}
 
 /* Rate at which a parent may create new subclients, and the burst of them it
  * may create at once after a period of not doing so. A large passthrough
@@ -3962,7 +3202,7 @@ static bool __subclient_create_ok(sdata_t *sdata, const int64_t id, const char *
 	parent = __instance_by_id(sdata, pass_id);
 	/* An id encoding a parent that either no longer exists or was never
 	 * entitled to relay subclients can only be stale or forged. */
-	if (unlikely(!parent || !remote_server(parent))) {
+	if (unlikely(!parent)) {
 		snprintf(sref->identity, sizeof(sref->identity), "%"PRId64, pass_id);
 		sref->reason = "unknown parent";
 		sref->drop = true;
@@ -4056,7 +3296,7 @@ static void stratum_broadcast(sdata_t *sdata, yyjson_mut_doc *doc, const int msg
 		if (sdata != ckp_sdata && client->sdata != sdata)
 			continue;
 
-		if (!client_active(client) || remote_server(client))
+		if (!client_active(client))
 			continue;
 		/* SV2 sessions are not connector clients; work is pushed via
 		 * sv2_strat_on_work_update. SV1 notify would fail send and
@@ -4297,26 +3537,6 @@ static yyjson_mut_doc *user_stats(const user_instance_t *user)
 	return doc;
 }
 
-/* Adjust workinfo id to virtual value for remote trusted workinfos */
-static void remap_workinfo_id(sdata_t *sdata, yyjson_mut_doc *doc, yyjson_mut_val *val,
-			      const int64_t client_id)
-{
-	int64_t mapped_id, id;
-	workbase_t *wb;
-
-	yyjson_mut_obj_get_int64(&id, val, "workinfoid");
-
-	ck_rlock(&sdata->workbase_lock);
-	wb = __find_remote_workbase(sdata, id, client_id);
-	if (likely(wb))
-		mapped_id = wb->mapped_id;
-	else
-		mapped_id = id;
-	ck_runlock(&sdata->workbase_lock);
-
-	/* Replace value with mapped id */
-	yyjson_mut_obj_put(val, yyjson_mut_str(doc, "workinfoid"), yyjson_mut_sint(doc, mapped_id));
-}
 
 static void block_share_summary(sdata_t *sdata)
 {
@@ -6433,21 +5653,6 @@ static void add_submit(stratum_instance_t *client, const double diff, const bool
 	stratum_send_diff(sdata, client);
 }
 
-static void
-downstream_block(sdata_t *sdata, yyjson_mut_doc *val, const int cblen,
-		 const char *coinbase, const uchar *data)
-{
-	yyjson_mut_doc *block_doc = yyjson_mut_doc_mut_copy(val, &ckyyalc);
-	yyjson_mut_val *block_val = yyjson_mut_doc_get_root(block_doc);
-
-	/* Strip unnecessary fields and add extra fields needed */
-	yyjson_mut_obj_add_strcpy(block_doc, block_val, "method", stratum_msgs[SM_BLOCK]);
-	add_remote_blockdata(block_doc, block_val, cblen, coinbase, data);
-	downstream_yydoc(sdata, block_doc, 0, SSEND_PREPEND);
-	yyjson_mut_doc_free(block_doc);
-}
-
-
 /* We should already be holding a wb readcount. Needs to be entered with
  * client holding a ref count. */
 static void
@@ -6490,8 +5695,6 @@ test_blocksolve(const stratum_instance_t *client, const workbase_t *wb, const uc
 	sprintf(cdfield, "%lu,%lu", ts_now.tv_sec, ts_now.tv_nsec);
 
 		gbt_block = process_block(wb, coinbase, cblen, data, hash, flip32, blockhash);
-	send_node_block(sdata, client->enonce1, nonce, nonce2, ntime32, version_mask,
-			wb->id, diff, client->id, coinbase, cblen, data);
 
 	doc = yyjson_mut_doc_new(&ckyyalc);
 	val = yyjson_mut_obj(doc);
@@ -6521,15 +5724,7 @@ test_blocksolve(const stratum_instance_t *client, const workbase_t *wb, const uc
 	yyjson_mut_obj_add_strcpy(doc, val, "createcode", __func__);
 	yyjson_mut_obj_add_strcpy(doc, val, "createinet", fdcxpool.serverurl[client->server]);
 
-	if (fdcxpool.remote) {
-		add_remote_blockdata(doc, val, cblen, coinbase, data);
-		upstream_yydoc_msgtype(doc, SM_BLOCK);
-	} else {
-		downstream_block(sdata, doc, cblen, coinbase, data);
-	}
-
-	/* Submit block locally after sending it to remote locations avoiding
-	 * the delay of local verification */
+	/* Submit block locally */
 		ret = local_block_submit(gbt_block, flip32, wb->height);
 	if (ret)
 		block_solve(doc);
@@ -6671,27 +5866,6 @@ static bool new_share(sdata_t *sdata, const uchar *hash, const int64_t wb_id)
 }
 
 static void update_client(const stratum_instance_t *client, const int64_t client_id);
-
-/* Submit a share in proxy mode to the parent pool. workbase_lock is held.
- * Needs to be entered with client holding a ref count. */
-static void submit_share(stratum_instance_t *client, const int64_t jobid, const char *nonce2,
-			 const char *ntime, const char *nonce, const uint32_t version_mask)
-{
-	yyjson_mut_doc *doc;
-	/* en1var (≤8 B) + en2 (≤8 B for SV1) → ≤32 hex chars; room for NUL. */
-	char enonce2[65];
-
-	snprintf(enonce2, sizeof(enonce2), "%s%s",
-		 client->enonce1var, nonce2 ? nonce2 : "");
-	/* version_mask carries the client's BIP320 version-rolling bits so an SV2
-	 * upstream proxy can reconstruct the full nVersion for SubmitSharesExtended.
-	 * SV1 upstream proxysend ignores it. */
-	doc = yyjson_mut_pack("{sIsssssssIsisisi}", "jobid", jobid, "nonce2", enonce2,
-			      "ntime", ntime, "nonce", nonce, "client_id", client->id,
-			      "proxy", client->proxyid, "subproxy", client->subproxyid,
-			      "version_mask", version_mask);
-	generator_add_send(doc);
-}
 
 static void check_best_diff(sdata_t *sdata, user_instance_t *user,worker_instance_t *worker,
 			    const double sdiff, stratum_instance_t *client)
@@ -6941,13 +6115,6 @@ out_nowb:
 	}  else
 		LOGINFO("Rejected client %s invalid share %s", client->identity, SHARE_ERR(err));
 
-	/* Submit share to upstream pool in proxy mode. We submit valid and
-	 * stale shares and filter out the rest. */
-	if (wb && wb->proxy && submit) {
-		LOGINFO("Submitting share upstream: %s", hexhash);
-		submit_share(client, id, nonce2, ntime, nonce, version_mask32);
-	}
-
 	add_submit(client, diff, result, submit);
 
 	doc = yyjson_mut_pack("{sIsIsssssssssfsfsssbsssissssssssssssssss}",
@@ -6982,8 +6149,6 @@ out_nowb:
 		} else
 			LOGERR("Failed to fopen %s", fname);
 	}
-	if (fdcxpool.remote)
-		upstream_yydoc_msgtype(doc, SM_SHARE);
 	yyjson_mut_doc_free(doc);
 out:
 	if (!sdata->wbincomplete && ((!result && !submit) || !share)) {
@@ -7228,81 +6393,13 @@ static void init_client(const stratum_instance_t *client, const int64_t client_i
 
 /* When a node first connects it has no transactions so we have to send all
  * current ones to it. */
-static void send_node_all_txns(sdata_t *sdata, const stratum_instance_t *client)
-{
-	yyjson_mut_doc *doc = yyjson_mut_doc_new(&ckyyalc);
-	yyjson_mut_val *root = yyjson_mut_obj(doc), *txn_array, *txn_val;
-	txntable_t *txn, *tmp;
-	smsg_t *msg;
 
-	yyjson_mut_doc_set_root(doc, root);
-	txn_array = yyjson_mut_arr(doc);
-
-	if (client->trusted)
-		yyjson_mut_obj_add_strcpy(doc, root, "method", stratum_msgs[SM_TRANSACTIONS]);
-	else
-		yyjson_mut_obj_add_strcpy(doc, root, "node.method", stratum_msgs[SM_TRANSACTIONS]);
-
-	ck_rlock(&sdata->txn_lock);
-	HASH_ITER(hh, sdata->txns, txn, tmp) {
-		txn_val = yyjson_mut_pack_val(doc, "{ss,ss}", "hash", txn->hash, "data", txn->data);
-		yyjson_mut_arr_append(txn_array, txn_val);
-	}
-	ck_runlock(&sdata->txn_lock);
-
-	yyjson_mut_obj_add_val(doc, root, "transaction", txn_array);
-	msg = ckzalloc(sizeof(smsg_t));
-	msg->doc = doc;
-	msg->client_id = client->id;
-	ckmsgq_add(sdata->ssends, msg);
-	LOGNOTICE("Sending new node client %s all transactions", client->identity);
-}
-
-static void *setup_node(void *arg)
-{
-	stratum_instance_t *client = (stratum_instance_t *)arg;
-
-	pthread_detach(pthread_self());
-
-	client->latency = round_trip(client->address) / 2;
-	LOGNOTICE("Node client %s %s latency set to %dms", client->identity,
-		  client->address, client->latency);
-	send_node_all_txns(client->sdata, client);
-	dec_instance_ref(client->sdata, client);
-	return NULL;
-}
 
 /* Create a thread to asynchronously set latency to the node to not
  * block. Increment the ref count to prevent the client pointer
  * dereferencing under us, allowing the thread to decrement it again when
  * finished. */
-static void add_mining_node(sdata_t *sdata, stratum_instance_t *client)
-{
-	pthread_t pth;
 
-	ck_wlock(&sdata->instance_lock);
-	client->node = true;
-	DL_APPEND2(sdata->node_instances, client, node_prev, node_next);
-	__inc_instance_ref(client);
-	ck_wunlock(&sdata->instance_lock);
-
-	LOGWARNING("Added client %s %s as mining node on server %d:%s", client->identity,
-		   client->address, client->server, fdcxpool.serverurl[client->server]);
-
-	create_pthread(&pth, setup_node, client);
-}
-
-static void add_remote_server(sdata_t *sdata, stratum_instance_t *client)
-{
-	ck_wlock(&sdata->instance_lock);
-	client->trusted = true;
-	DL_APPEND2(sdata->remote_instances, client, remote_prev, remote_next);
-	__inc_instance_ref(client);
-	ck_wunlock(&sdata->instance_lock);
-
-	send_node_all_txns(sdata, client);
-	dec_instance_ref(sdata, client);
-}
 
 /* Enter with client holding ref count */
 static void parse_method(sdata_t *sdata, stratum_instance_t *client,
@@ -7356,64 +6453,6 @@ static void parse_method(sdata_t *sdata, stratum_instance_t *client,
 		stratum_add_yysend(sdata, doc, client_id, SM_SUBSCRIBERESULT);
 		if (likely(client->subscribed))
 			init_client(client, client_id);
-		return;
-	}
-
-	if (unlikely(cmdmatch(method, "mining.remote"))) {
-		char buf[256];
-
-		/* Add this client as a trusted remote node in the connector and
-		 * drop the client in the stratifier */
-		if (!fdcxpool.trusted[client->server] || fdcxpool.proxy) {
-			LOGNOTICE("Dropping client %s %s trying to authorise as remote node on non trusted server %d",
-				  client->identity, client->address, client->server);
-			connector_drop_client(client_id);
-		} else {
-			snprintf(buf, 255, "remote=%"PRId64, client_id);
-			send_proc(fdcxpool.connector, buf);
-			add_remote_server(sdata, client);
-		}
-		sprintf(client->identity, "remote:%"PRId64, client_id);
-		return;
-	}
-
-	if (unlikely(cmdmatch(method, "mining.node"))) {
-		char buf[256];
-
-		/* Add this client as a passthrough in the connector and
-		 * add it to the list of mining nodes in the stratifier */
-		if (!fdcxpool.nodeserver[client->server] || fdcxpool.proxy) {
-			LOGNOTICE("Dropping client %s %s trying to authorise as node on non node server %d",
-				  client->identity, client->address, client->server);
-			connector_drop_client(client_id);
-			drop_client(sdata, client_id);
-		} else {
-			snprintf(buf, 255, "passthrough=%"PRId64, client_id);
-			send_proc(fdcxpool.connector, buf);
-			add_mining_node(sdata, client);
-			sprintf(client->identity, "node:%"PRId64, client_id);
-		}
-		return;
-	}
-
-	if (unlikely(cmdmatch(method, "mining.passthrough"))) {
-		char buf[256];
-
-		if (!fdcxpool.passthroughserver[client->server] || fdcxpool.proxy || fdcxpool.node) {
-			LOGNOTICE("Dropping client %s %s trying to connect as passthrough on non passthrough server %d",
-				  client->identity, client->address, client->server);
-			connector_drop_client(client_id);
-			drop_client(sdata, client_id);
-		} else {
-			/*Flag this as a passthrough and manage its messages
-			 * accordingly. No data from this client id should ever
-			 * come directly back to this stratifier. */
-			LOGNOTICE("Adding passthrough client %s %s", client->identity, client->address);
-			client->passthrough = true;
-			snprintf(buf, 255, "passthrough=%"PRId64, client_id);
-			send_proc(fdcxpool.connector, buf);
-			sprintf(client->identity, "passthrough:%"PRId64, client_id);
-		}
 		return;
 	}
 
@@ -7561,150 +6600,9 @@ static void parse_authorise_result(sdata_t *sdata, stratum_instance_t *client,
 		LOGINFO("Client %s was authorised upstream", client->identity);
 }
 
-static int node_msg_type(yyjson_mut_val *val)
-{
-	const char *method;
-	int i, ret = -1;
 
-	if (!val)
-		goto out;
-	method = yyjson_mut_get_str(yyjson_mut_obj_get(val, "node.method"));
-	if (method) {
-		for (i = 0; i < SM_NONE; i++) {
-			if (!strcmp(method, stratum_msgs[i])) {
-				ret = i;
-				break;
-			}
-		}
-		yyjson_mut_obj_remove_key(val, "node.method");
-	} else
-		method = yyjson_mut_get_str(yyjson_mut_obj_get(val, "method"));
 
-	if (ret < 0 && method) {
-		if (!safecmp(method, "mining.submit"))
-			ret = SM_SHARE;
-		else if (!safecmp(method, "mining.notify"))
-			ret = SM_UPDATE;
-		else if (!safecmp(method, "mining.subscribe"))
-			ret = SM_SUBSCRIBE;
-		else if (cmdmatch(method, "mining.auth"))
-			ret = SM_AUTH;
-		else if (cmdmatch(method, "mining.get"))
-			ret = SM_TXNS;
-		else if (cmdmatch(method, "mining.suggest_difficulty"))
-			ret = SM_SUGGESTDIFF;
-		else
-			ret = SM_NONE;
-	}
-out:
-	return ret;
-}
 
-static user_instance_t *generate_remote_user(const char *workername)
-{
-	char *base_username = strdupa(workername), *username;
-	sdata_t *sdata = fdcxpool.sdata;
-	bool new_user = false;
-	user_instance_t *user;
-	int len;
-
-	username = strsep(&base_username, "._");
-	if (!username || !strlen(username))
-		username = base_username;
-	/* The username becomes a filename under logs/users/ so it must be
-	 * filtered as it is for directly connected clients in parse_authorise,
-	 * remembering the fallback above can leave separators in it. */
-	if (unlikely(!username || !strlen(username))) {
-		LOGWARNING("Empty username from remote workername %s", workername);
-		return NULL;
-	}
-	if (unlikely(strchr(username, '/') || username[0] == '.')) {
-		LOGWARNING("Invalid remote username %s", username);
-		return NULL;
-	}
-	len = strlen(username);
-	if (unlikely(len > 127))
-		username[127] = '\0';
-
-	user = get_create_user(sdata, username, &new_user);
-
-	if (!fdcxpool.proxy && (new_user || !user->btcaddress)) {
-		/* Is this a btc address based username? */
-		if (generator_checkaddr(username, &user->script, &user->segwit)) {
-			user->btcaddress = true;
-			user->txnlen = address_to_txn(user->txnbin, username, user->script, user->segwit);
-		}
-	}
-	if (new_user) {
-		LOGNOTICE("Added new remote user %s%s", username, user->btcaddress ?
-			  " as address based registration" : "");
-	}
-
-	return user;
-}
-
-static void parse_remote_share(sdata_t *sdata, yyjson_mut_val *val, const char *buf)
-{
-	worker_instance_t *worker;
-	const char *workername;
-	double diff, sdiff = 0;
-	user_instance_t *user;
-	tv_t now_t;
-
-	workername = yyjson_mut_get_str(yyjson_mut_obj_get(val, "workername"));
-	if (unlikely(!workername)) {
-		LOGWARNING("Failed to get workername from remote message %s", buf);
-		return;
-	}
-	if (unlikely(!yyjson_mut_obj_get_double(&diff, val, "diff") || diff < 1 ||
-		     !isfinite(diff))) {
-		LOGWARNING("Unable to parse valid diff from remote message %s", buf);
-		return;
-	}
-	yyjson_mut_obj_get_double(&sdiff, val, "sdiff");
-	/* A non finite sdiff would permanently poison best share values */
-	if (unlikely(!isfinite(sdiff)))
-		sdiff = 0;
-	user = generate_remote_user(workername);
-	if (unlikely(!user)) {
-		LOGWARNING("Failed to generate user from remote message %s", buf);
-		return;
-	}
-	user->authorised = true;
-	worker = get_worker(sdata, user, workername);
-	check_best_diff(sdata, user, worker, sdiff, NULL);
-
-	mutex_lock(&sdata->uastats_lock);
-	sdata->stats.unaccounted_shares++;
-	sdata->stats.unaccounted_diff_shares += diff;
-	mutex_unlock(&sdata->uastats_lock);
-
-	worker->shares += diff;
-	user->shares += diff;
-	tv_time(&now_t);
-
-	decay_worker(worker, diff, &now_t);
-	copy_tv(&worker->last_share, &now_t);
-	worker->idle = false;
-
-	decay_user(user, diff, &now_t);
-	copy_tv(&user->last_share, &now_t);
-
-	LOGINFO("Added %.0lf remote shares to worker %s", diff, workername);
-}
-
-static void parse_remote_shareerr(yyjson_mut_val *val, const char *buf)
-{
-	const char *workername;
-
-	workername = yyjson_mut_get_str(yyjson_mut_obj_get(val, "workername"));
-	if (unlikely(!workername)) {
-		LOGWARNING("Failed to find workername in parse_remote_shareerr %s", buf);
-		return;
-	}
-	/* Return value ignored */
-	generate_remote_user(workername);
-}
 
 static void send_yyauth_response(sdata_t *sdata, const int64_t client_id, const bool ret,
 				 yyjson_mut_val *id_val, yyjson_mut_val *err_val)
@@ -7766,283 +6664,14 @@ static stratum_instance_t *ref_instance_by_virtualid(sdata_t *sdata, int64_t *cl
 	return ret;
 }
 
-void parse_upstream_auth(yyjson_mut_val *val)
-{
-	yyjson_mut_val *id_val = NULL, *err_val = NULL;
-	sdata_t *sdata = fdcxpool.sdata;
-	stratum_instance_t *client;
-	bool ret, warn = false;
-	int64_t client_id;
-
-	id_val = yyjson_mut_obj_get(val, "id");
-	if (unlikely(!id_val))
-		goto out;
-	if (unlikely(!yyjson_mut_obj_get_int64(&client_id, val, "client_id")))
-		goto out;
-	if (unlikely(!yyjson_mut_obj_get_bool(&ret, val, "result")))
-		goto out;
-	err_val = yyjson_mut_obj_get(val, "error");
-	client = ref_instance_by_id(sdata, client_id);
-	/* Is this client_id a virtualid from a passthrough subclient */
-	if (!client)
-		client = ref_instance_by_virtualid(sdata, &client_id);
-	if (!client) {
-		LOGINFO("Failed to find client id %"PRId64" in parse_upstream_auth",
-		        client_id);
-		goto out;
-	}
-	if (ret)
-		send_auth_success(sdata, client);
-	else
-		send_auth_failure(sdata, client);
-	send_yyauth_response(sdata, client_id, ret, id_val, err_val);
-	client_auth(client, client->user_instance, ret);
-	dec_instance_ref(sdata, client);
-out:
-	if (unlikely(warn)) {
-		char *s = yyjson_mut_val_write(val, 0, NULL);
-
-		LOGWARNING("Failed to get valid upstream result in parse_upstream_auth %s", s);
-		free(s);
-	}
-}
-
-void parse_upstream_workinfo(yyjson_mut_val *val)
-{
-	add_node_base(val, true, 0);
-}
-
-#define parse_remote_workinfo(val, client_id) add_node_base(val, true, client_id)
-
-static void parse_remote_auth(sdata_t *sdata, yyjson_mut_val *val, stratum_instance_t *remote,
-			      const int64_t remote_id)
-{
-	char address[INET6_ADDRSTRLEN] = {};
-	yyjson_mut_val *params, *method, *id_val;
-	subclient_refusal_t sref = {};
-	stratum_instance_t *client;
-	bool refused = false;
-	json_params_t *jp;
-	int64_t client_id;
-
-	if (fdcxpool.btcsolo) {
-		LOGWARNING("Got remote auth request in btcsolo mode, ignoring!");
-		return;
-	}
-	yyjson_mut_obj_get_int64(&client_id, val, "clientid");
-	/* Encode remote server client_id into remote client's id */
-	client_id = (remote_id << 32) | (client_id & 0xffffffffll);
-	id_val = yyjson_mut_obj_get(val, "id");
-	method = yyjson_mut_obj_get(val, "method");
-	params = yyjson_mut_obj_get(val, "params");
-	jp = create_yyjson_params(client_id, method, params, id_val);
-
-	/* This is almost certainly the first time we'll see this client_id so
-	 * create a new stratum instance temporarily just for auth with a plan
-	 * to drop the client id locally once we finish with it */
-	ck_wlock(&sdata->instance_lock);
-	client = __instance_by_id(sdata, client_id);
-	if (likely(!client)) {
-		/* A remote auth is the legitimate creation trigger for a
-		 * trusted remote's subclient, but the low bits of the id are
-		 * chosen by the remote end so bound it like any other. */
-		snprintf(address, sizeof(address), "%s", remote->address);
-		if (likely(__subclient_create_ok(sdata, client_id, "mining.auth", address,
-						 sizeof(address), &sref)))
-			client = __stratum_add_instance(client_id, address, remote->server);
-		else
-			refused = true;
-	}
-	if (likely(!refused)) {
-		client->remote = true;
-		yyjson_mut_obj_strdup(&client->useragent, val, "useragent");
-		yyjson_mut_obj_strncpy(client->enonce1, val, "enonce1", sizeof(client->enonce1));
-		yyjson_mut_obj_strncpy(client->address, val, "address", sizeof(client->address));
-		/* This address is supplied by the remote server, not generated
-		 * by our own connector, so fall back to the remote's own. */
-		if (unlikely(!valid_ip_address(client->address)))
-			snprintf(client->address, sizeof(client->address), "%s", remote->address);
-	}
-	ck_wunlock(&sdata->instance_lock);
-
-	if (unlikely(refused)) {
-		if (unlikely(sref.warn)) {
-			LOGWARNING("Refusing subclients of remote %s: %s, %"PRId64" refused with %d live",
-				   sref.identity, sref.reason, sref.refused, sref.subclients);
-		} else {
-			LOGINFO("Refused subclient %"PRId64" of remote %s: %s",
-				client_id, sref.identity, sref.reason);
-		}
-		discard_json_params(jp);
-		return;
-	}
-
-	ckmsgq_add(sdata->sauthq, jp);
-}
 
 /* Get the remote worker count once per minute from all the remote servers */
-static void parse_remote_workers(sdata_t *sdata, yyjson_mut_val *val, const char *buf)
-{
-	user_instance_t *user;
-	const char *username;
-	int workers;
-
-	username = yyjson_mut_get_str(yyjson_mut_obj_get(val, "username"));
-	if (unlikely(!username)) {
-		LOGWARNING("Failed to get username from remote message %s", buf);
-		return;
-	}
-	user = get_user(sdata, username);
-	if (unlikely(!yyjson_mut_obj_get_int(&workers, val, "workers"))) {
-		LOGWARNING("Failed to get workers from remote message %s", buf);
-		return;
-	}
-	user->remote_workers += workers;
-	LOGDEBUG("Adding %d remote workers to user %s", workers, username);
-}
 
 /* Attempt to submit a remote block locally by recreating it from its workinfo */
-static void parse_remote_block(sdata_t *sdata, yyjson_mut_doc *doc, yyjson_mut_val *val,
-			       const char *buf, const int64_t client_id)
-{
-	const char *workername, *name, *coinbasehex, *swaphex, *cnfrm;
-	yyjson_mut_doc *res;
-	workbase_t *wb = NULL;
-	double diff = 0;
-	int height = 0;
-	int64_t id = 0;
-	int cblen = 0;
-	char *msg;
 
-	name = yyjson_mut_get_str(yyjson_mut_obj_get(val, "name"));
-	if (!name)
-		goto out_add;
 
-	/* If this is the confirm block message don't try to resubmit it */
-	cnfrm = yyjson_mut_get_str(yyjson_mut_obj_get(val, "confirmed"));
-	if (cnfrm && cnfrm[0] == '1')
-		goto out_add;
 
-	yyjson_mut_obj_get_int64(&id, val, "workinfoid");
-	coinbasehex = yyjson_mut_get_str(yyjson_mut_obj_get(val, "coinbasehex"));
-	swaphex = yyjson_mut_get_str(yyjson_mut_obj_get(val, "swaphex"));
-	yyjson_mut_obj_get_int(&cblen, val, "cblen");
-	yyjson_mut_obj_get_double(&diff, val, "diff");
 
-	/* cblen is the full assembled coinbase which is bounded by its two
-	 * components, so reject anything larger as corrupt or malicious */
-	if (likely(id && coinbasehex && swaphex && cblen > 0 && cblen <= 2 * MAX_COINBASE_LEN))
-		wb = get_remote_workbase(sdata, id, client_id);
-
-	if (unlikely(!wb))
-		LOGWARNING("Inadequate data locally to attempt submit of remote block");
-	else {
-		uchar swap[80], hash[32], flip32[32];
-		char *coinbase = alloca(cblen), *gbt_block;
-		char blockhash[68];
-
-		LOGWARNING("Possible remote block solve diff %lf !", diff);
-		/* Same as the node block path: refuse to assemble/submit on
-		 * corrupt hex so uninitialised alloca is never hashed in. */
-		if (unlikely(!hex2bin(coinbase, coinbasehex, cblen) ||
-			     !hex2bin(swap, swaphex, 80))) {
-			LOGWARNING("Invalid hex in remote block for workinfoid %"PRId64, id);
-			put_remote_workbase(sdata, wb);
-			goto out_add;
-		}
-		fdcx_pow_hash(swap, hash);
-		gbt_block = process_block(wb, coinbase, cblen, swap, hash, flip32, blockhash);
-		/* Note nodes use jobid of the mapped_id instead of workinfoid */
-		yyjson_mut_obj_put(val, yyjson_mut_str(doc, "jobid"), yyjson_mut_sint(doc, wb->mapped_id));
-		send_nodes_block(sdata, doc, client_id);
-		/* We rely on the remote server to give us the ID_BLOCK
-		 * responses, so only use this response to determine if we
-		 * should reset the best shares. */
-		if (local_block_submit(gbt_block, flip32, wb->height)) {
-			block_share_summary(sdata);
-			reset_bestshares(sdata);
-		}
-		put_remote_workbase(sdata, wb);
-	}
-
-	workername = yyjson_mut_get_str(yyjson_mut_obj_get(val, "workername"));
-	if (unlikely(!workername)) {
-		LOGWARNING("Failed to get workername from remote message %s", buf);
-		workername = "";
-	}
-	if (unlikely(!yyjson_mut_obj_get_int(&height, val, "height")))
-		LOGWARNING("Failed to get height from remote message %s", buf);
-	ASPRINTF(&msg, "Block %d solved by %s @ %s!", height, workername, name);
-	LOGWARNING("%s", msg);
-	stratum_broadcast_message(sdata, msg);
-	free(msg);
-out_add:
-	/* Make a duplicate for use downstream */
-	res = yyjson_mut_doc_new(&ckyyalc);
-	yyjson_mut_doc_set_root(res, yyjson_mut_val_mut_copy(res, val));
-	remap_workinfo_id(sdata, res, yyjson_mut_doc_get_root(res), client_id);
-	if (!fdcxpool.remote)
-		downstream_yydoc(sdata, res, client_id, SSEND_PREPEND);
-
-	yyjson_mut_doc_free(res);
-}
-
-void parse_upstream_block(yyjson_mut_doc *doc, yyjson_mut_val *val)
-{
-	char *buf;
-	sdata_t *sdata = fdcxpool.sdata;
-
-	buf = yyjson_mut_val_write(val, 0, NULL);
-	parse_remote_block(sdata, doc, val, buf, 0);
-	free(buf);
-}
-
-static void send_remote_pong(sdata_t *sdata, stratum_instance_t *client)
-{
-	yyjson_mut_doc *doc;
-
-	doc = yyjson_mut_pack("{ss}", "method", "pong");
-	stratum_add_yysend(sdata, doc, client->id, SM_PONG);
-}
-
-static void add_node_txns(sdata_t *sdata, yyjson_mut_val *val)
-{
-	yyjson_mut_val *txn_array, *txn_val;
-	yyjson_mut_arr_iter iter;
-	txntable_t *txns = NULL;
-	int added = 0;
-
-	txn_array = yyjson_mut_obj_get(val, "transaction");
-	yyjson_mut_arr_iter_init(txn_array, &iter);
-
-	while ((txn_val = yyjson_mut_arr_iter_next(&iter)) != NULL) {
-		const char *hash, *data;
-
-		data = yyjson_mut_get_str(yyjson_mut_obj_get(txn_val, "data"));
-		hash = yyjson_mut_get_str(yyjson_mut_obj_get(txn_val, "hash"));
-		if (unlikely(!data || !hash)) {
-			LOGERR("Failed to get hash/data in add_node_txns");
-			continue;
-		}
-		/* Txn hashes are fixed 64 hex char values copied into fixed
-		 * size arrays so reject anything else */
-		if (unlikely(strlen(hash) != 64)) {
-			LOGERR("Invalid hash length in add_node_txns");
-			continue;
-		}
-
-		if (add_txn(sdata, &txns, hash, data, false))
-			added++;
-	}
-
-	if (added)
-		update_txns(sdata, txns, false);
-}
-
-void parse_remote_txns(yyjson_mut_val *val)
-{
-	add_node_txns(fdcxpool.sdata, val);
-}
 
 static yyjson_mut_val *get_hash_transactions(sdata_t *sdata, yyjson_mut_doc *doc,
 					     yyjson_mut_val *hashes)
@@ -8100,148 +6729,11 @@ out:
 	return ret;
 }
 
-static void parse_remote_reqtxns(sdata_t *sdata, yyjson_mut_val *val, const int64_t client_id)
-{
-	yyjson_mut_doc *ret = get_reqtxns(sdata, val, true);
 
-	if (!ret)
-		return;
-	stratum_add_yysend(sdata, ret, client_id, SM_TRANSACTIONS);
-}
 
-void parse_upstream_reqtxns(yyjson_mut_val *val)
-{
-	yyjson_mut_doc *ret = get_reqtxns(fdcxpool.sdata, val, false);
-
-	if (!ret)
-		return;
-	upstream_yyjson(ret);
-	yyjson_mut_doc_free(ret);
-}
-
-static void parse_trusted_msg(sdata_t *sdata, yyjson_mut_doc *doc, yyjson_mut_val *val,
-			      stratum_instance_t *client)
-{
-	char *buf = yyjson_mut_val_write(val, 0, NULL);
-	const char *method;
-
-	LOGDEBUG("Got remote message %s", buf);
-	method = yyjson_mut_get_str(yyjson_mut_obj_get(val, "method"));
-	if (unlikely(!method)) {
-		LOGWARNING("Failed to get method from remote message %s", buf);
-		goto out;
-	}
-
-	if (likely(!safecmp(method, stratum_msgs[SM_SHARE])))
-		parse_remote_share(sdata, val, buf);
-	else if (!safecmp(method, stratum_msgs[SM_TRANSACTIONS]))
-		add_node_txns(sdata, val);
-	else if (!safecmp(method, stratum_msgs[SM_WORKINFO]))
-		parse_remote_workinfo(val, client->id);
-	else if (!safecmp(method, stratum_msgs[SM_AUTH]))
-		parse_remote_auth(sdata, val, client, client->id);
-	else if (!safecmp(method, stratum_msgs[SM_SHAREERR]))
-		parse_remote_shareerr(val, buf);
-	else if (!safecmp(method, stratum_msgs[SM_BLOCK]))
-		parse_remote_block(sdata, doc, val, buf, client->id);
-	else if (!safecmp(method, stratum_msgs[SM_REQTXNS]))
-		parse_remote_reqtxns(sdata, val, client->id);
-	else if (!safecmp(method, "workers"))
-		parse_remote_workers(sdata, val, buf);
-	else if (!safecmp(method, "ping"))
-		send_remote_pong(sdata, client);
-	else
-		LOGWARNING("unrecognised trusted message %s", buf);
-out:
-	free(buf);
-}
 
 /* Entered with client holding ref count */
-static void node_client_msg(yyjson_mut_val *val, stratum_instance_t *client)
-{
-	yyjson_mut_val *params, *method, *res_val, *id_val;
-	int msg_type = node_msg_type(val);
-	sdata_t *sdata = fdcxpool.sdata;
-	yyjson_mut_doc *tmpdoc;
-	json_params_t *jp;
-	char *buf = NULL;
 
-	if (msg_type < 0) {
-		buf = yyjson_mut_val_write(val, 0, NULL);
-		LOGERR("Missing client %s node method from %s", client->identity, buf);
-		goto out;
-	}
-	LOGDEBUG("Got client %s node method %d:%s", client->identity, msg_type, stratum_msgs[msg_type]);
-	id_val = yyjson_mut_obj_get(val, "id");
-	method = yyjson_mut_obj_get(val, "method");
-	params = yyjson_mut_obj_get(val, "params");
-	res_val = yyjson_mut_obj_get(val, "result");
-	switch (msg_type) {
-		yyjson_mut_doc *err_doc;
-		case SM_SHARE:
-			jp = create_yyjson_params(client->id, method, params, id_val);
-			if (!stratifier_queue_share_work(false, jp))
-				discard_json_params(jp);
-			break;
-		case SM_SHARERESULT:
-			parse_share_result(client, res_val);
-			break;
-		case SM_DIFF:
-			parse_diff(client, params);
-			break;
-		case SM_SUBSCRIBE:
-			tmpdoc = parse_subscribe(client, client->id, params);
-			if (tmpdoc)
-				yyjson_mut_doc_free(tmpdoc);
-			break;
-		case SM_SUBSCRIBERESULT:
-			parse_subscribe_result(client, res_val);
-			break;
-		case SM_AUTH:
-			err_doc = NULL;
-			parse_authorise(client, params, &err_doc);
-			break;
-		case SM_AUTHRESULT:
-			parse_authorise_result(sdata, client, res_val);
-			break;
-		case SM_NONE:
-			buf = yyjson_mut_val_write(val, 0, NULL);
-			LOGNOTICE("Unrecognised method from client %s :%s",
-				  client->identity, buf);
-			break;
-		default:
-			break;
-	}
-out:
-	free(buf);
-}
-
-static void parse_node_msg(sdata_t *sdata, yyjson_mut_val *val)
-{
-	int msg_type = node_msg_type(val);
-
-	if (msg_type < 0) {
-		char *buf = yyjson_mut_val_write(val, 0, NULL);
-
-		LOGERR("Missing node method from %s", buf);
-		free(buf);
-		return;
-	}
-	LOGDEBUG("Got node method %d:%s", msg_type, stratum_msgs[msg_type]);
-	switch (msg_type) {
-		case SM_TRANSACTIONS:
-			add_node_txns(sdata, val);
-			break;
-		case SM_WORKINFO:
-			add_node_base(val, false, 0);
-			break;
-		case SM_BLOCK:
-			submit_node_block(sdata, val);
-			break;
-		default:
-			break;
-	}
-}
 
 /* Entered with client holding ref count */
 static void parse_instance_msg(sdata_t *sdata, smsg_t *msg, stratum_instance_t *client)
@@ -8335,12 +6827,8 @@ static void srecv_process(smsg_t *msg)
 
 	val = yyjson_mut_obj_get(root, "client_id");
 	if (unlikely(!val)) {
-		if (fdcxpool.node)
-			parse_node_msg(sdata, root);
-		else {
-			buf = yyjson_mut_write(doc, 0, NULL);
-			LOGWARNING("Failed to extract client_id from connector json smsg %s", buf);
-		}
+		buf = yyjson_mut_write(doc, 0, NULL);
+		LOGWARNING("Failed to extract client_id from connector json smsg %s", buf);
 		goto out;
 	}
 
@@ -8448,12 +6936,7 @@ static void srecv_process(smsg_t *msg)
 	if (unlikely(noid))
 		LOGINFO("Stratifier added instance %s server %d", client->identity, server);
 
-	if (client->trusted)
-		parse_trusted_msg(sdata, doc, root, client);
-	else if (fdcxpool.node)
-		node_client_msg(root, client);
-	else
-		parse_instance_msg(sdata, msg, client);
+	parse_instance_msg(sdata, msg, client);
 	dec_instance_ref(sdata, client);
 out:
 	free_smsg(msg);
@@ -8596,24 +7079,6 @@ static stratum_instance_t *preauth_ref_instance_by_id(sdata_t *sdata, const int6
 
 /* Send the auth upstream in trusted remote mode, allowing the connector to
  * asynchronously receive the response and return the auth response. */
-static void upstream_auth(stratum_instance_t *client, json_params_t *jp)
-{
-	yyjson_mut_doc *doc = yyjson_mut_doc_new(&ckyyalc);
-	yyjson_mut_val *val = yyjson_mut_obj(doc);
-
-	yyjson_mut_doc_set_root(doc, val);
-
-	yyjson_mut_obj_add_val(doc, val, "params", yyjson_mut_val_mut_copy(doc, jp->yyparams));
-	yyjson_mut_obj_add_val(doc, val, "id", yyjson_mut_val_mut_copy(doc, jp->yyid_val));
-	yyjson_mut_obj_add_strcpy(doc, val, "method", stratum_msgs[SM_AUTH]);
-
-	yyjson_mut_obj_add_strcpy(doc, val, "useragent", client->useragent ? : "");
-	yyjson_mut_obj_add_strcpy(doc, val, "enonce1", client->enonce1 ? : "");
-	yyjson_mut_obj_add_strcpy(doc, val, "address", client->address);
-	yyjson_mut_obj_add_int(doc, val, "clientid", client->virtualid);
-	upstream_yyjson(doc);
-	yyjson_mut_doc_free(doc);
-}
 
 static void sauth_process(json_params_t *jp)
 {
@@ -8634,12 +7099,6 @@ static void sauth_process(json_params_t *jp)
 
 	ret = parse_authorise(client, jp->yyparams, &err_doc);
 	if (ret) {
-		/* So far okay in remote mode, remainder to be done by upstream
-		 * pool */
-		if (fdcxpool.remote && !fdcxpool.btcsolo) {
-			upstream_auth(client, jp);
-			goto out;
-		}
 		send_auth_success(sdata, client);
 	} else
 		send_auth_failure(sdata, client);
@@ -8835,14 +7294,6 @@ static void dump_log_entries(log_entry_t **entries)
 	}
 }
 
-static void upstream_workers(user_instance_t *user)
-{
-	char *msg;
-
-	ASPRINTF(&msg, "{\"method\":\"workers\",\"username\":\"%s\",\"workers\":%d}\n",
-		 user->username, user->workers);
-	connector_upstream_msg(msg);
-}
 
 
 /* To iterate over all users, if user is initially NULL, this will return the first entry,
@@ -8941,9 +7392,7 @@ static void *statsupdate(void __maybe_unused *arg)
 				}
 			} else if (client->dropped)
 				connector_drop_client(client->id);
-			else if (remote_server(client)) {
-				/* Do nothing to these */
-			} else if (!client->authorised) {
+			else if (!client->authorised) {
 				/* Test for clients that haven't authed in over a minute
 				 * and drop them lazily */
 				if (now.tv_sec > client->start_time + 60)
@@ -9101,8 +7550,6 @@ static void *statsupdate(void __maybe_unused *arg)
 			s = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY | YYJSON_WRITE_NEWLINE_AT_END, NULL);
 			add_log_entry(&log_entries, &fname, &s);
 			yyjson_mut_doc_free(doc);
-			if (fdcxpool.remote)
-				upstream_workers(user);
 		}
 
 		if (remote_workers) {

@@ -45,6 +45,26 @@ Binaries land in **`build/src/`**: `fdcxpool` (the pool/stratum server), `fdcxms
 client), `notifier`. (A plain in-tree `./configure && make` from the source root still works but
 drops binaries in `src/`.)
 
+After editing any `configure.ac` or `Makefile.am`, re-run `./autogen.sh` and re-run `../configure`
+in `build/` — this project sets `AM_MAINTAINER_MODE`, so plain `make` does **not** auto-regenerate
+the build files, and a stale `build/…/Makefile` will keep using the old rules.
+
+## Clean / reset to pristine
+
+Every generated file (autotools bootstrap: `configure`, `Makefile.in`, `aclocal.m4`, `m4/*.m4`,
+`autom4te.cache`; and all build output under `build/`) is **untracked / gitignored**. So `git pull`
+never removes them, and `git` itself tells you what is disposable:
+
+```bash
+cd src/fdcx-pool
+git clean -dnx .      # DRY RUN: lists every disposable (generated/build) file — anything listed = cache
+git clean -dfx .      # remove all of it; keeps tracked source + build/.gitkeep
+git restore .         # optional: also revert local edits to tracked files (e.g. a conf) back to the repo
+```
+
+⚠️ `git clean -dfx` also deletes untracked local files such as a `my.conf` holding real creds — the
+`-dnx` dry run shows you first. Then rebuild from the **Build** steps above.
+
 ## Configure + run (testnet)
 
 From the `build/` directory:
