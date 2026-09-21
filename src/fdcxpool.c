@@ -1844,22 +1844,17 @@ int main(int argc, char **argv)
 		fdcxpool.highdiff = 1000000;
 	if (!fdcxpool.logdir)
 		fdcxpool.logdir = strdup("logs");
-	/*
-	 * Listen endpoints: serverurl (SV1) and/or sv2url/sv2jdurl (SV2).
-	 * Either family alone is enough. Only when nothing is configured do
-	 * we default to a single SV1 bind on 0.0.0.0:3333 (3334 in proxy).
-	 */
+	/* Default to a single stratum bind on 0.0.0.0:3333 when no serverurl
+	 * is configured. */
 	if (!fdcxpool.serverurls) {
-		int port = fdcxpool.proxy ? 3334 : 3333;
-
 		fdcxpool.serverurl = ckalloc(sizeof(char *));
-		ASPRINTF(&fdcxpool.serverurl[0], "0.0.0.0:%d", port);
+		ASPRINTF(&fdcxpool.serverurl[0], "0.0.0.0:%d", 3333);
 		fdcxpool.serverurls = 1;
 		fdcxpool.server_highdiff = ckzalloc(sizeof(bool));
 		fdcxpool.nodeserver = ckzalloc(sizeof(bool));
 		fdcxpool.trusted = ckzalloc(sizeof(bool));
 		fdcxpool.passthroughserver = ckzalloc(sizeof(bool));
-		LOGWARNING("No serverurl/sv2url configured, defaulting SV1 listen to %s",
+		LOGWARNING("No serverurl configured, defaulting stratum listen to %s",
 			   fdcxpool.serverurl[0]);
 	}
 	/*
@@ -2001,12 +1996,8 @@ int main(int argc, char **argv)
 	if (fdcxpool_shutdown)
 		LOGWARNING("Process %s received signal %d, shutting down", fdcxpool.name, (int)fdcxpool_shutdown);
 
-	/* Signal subsystems that we are shutting down and give the mining IPC
-	 * notifier a chance to disconnect from bitcoind cleanly before the
-	 * process exits and the socket is closed from under any in-flight
-	 * request. */
+	/* Signal subsystems that we are shutting down. */
 	fdcxpool.shutdown = true;
-	stratifier_shutdown_ipc();
 
 	clean_up();
 

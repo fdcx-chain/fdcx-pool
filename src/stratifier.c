@@ -102,10 +102,9 @@ struct json_params {
 
 typedef struct json_params json_params_t;
 
-/* Shared sshareq item: SV1 JSON submit or SV2 binary share (same workers). */
+/* sshareq item: an SV1 JSON mining.submit job. */
 struct shareq_item {
-	bool is_sv2;
-	void *payload; /* json_params_t * or sv2 share job */
+	void *payload; /* json_params_t * */
 };
 
 static void discard_json_params(json_params_t *jp);
@@ -306,10 +305,8 @@ struct stratum_instance {
 	int proxyid; /* Which proxy id  */
 	int subproxyid; /* Which subproxy */
 
-	bool passthrough; /* Is this a passthrough */
 	bool trusted; /* Is this a trusted remote server */
 	bool remote; /* Is this a remote client on a trusted remote server */
-	bool sv2; /* Virtual SV2 mining session (no connector TCP client) */
 
 	/* Subclient accounting, used only on a passthrough, node or trusted
 	 * parent. Every id such a parent relays is chosen by the remote end
@@ -642,8 +639,11 @@ static void generate_coinbase(workbase_t *wb)
 	len += wb->enonce2varlen;
 
 	wb->coinb2bin = ckzalloc(512);
-	memcpy(wb->coinb2bin, "\x0a\x63\x6b\x70\x6f\x6f\x6c", 7);
-	wb->coinb2len = 7;
+	/* Coinbase tag: length-prefixed push of "fdcxpool" (on-chain pool marker).
+	 * The coinbase scriptSig is arbitrary non-executed data after the BIP34
+	 * height, so this is cosmetic; the configurable fdcxsig is appended below. */
+	memcpy(wb->coinb2bin, "\x08\x66\x64\x63\x78\x70\x6f\x6f\x6c", 9);
+	wb->coinb2len = 9;
 	if (fdcxpool.btcsig) {
 		int siglen = strlen(fdcxpool.btcsig);
 
@@ -3276,11 +3276,6 @@ static void stratum_broadcast(sdata_t *sdata, yyjson_mut_doc *doc, const int msg
 
 		if (!client_active(client))
 			continue;
-		/* SV2 sessions are not connector clients; work is pushed via
-		 * sv2_strat_on_work_update. SV1 notify would fail send and
-		 * incorrectly drop the virtual instance. */
-		if (client->sv2)
-			continue;
 
 		/* Only send messages to whitelisted clients */
 		if (msg_type == SM_MSG && !client->messages)
@@ -5685,7 +5680,7 @@ test_blocksolve(const stratum_instance_t *client, const workbase_t *wb, const uc
 	yyjson_mut_obj_add_strcpy(doc, val, "workername", client->workername);
 	/* Which stratum the solving miner was speaking. Travels with the block
 	 * data so a trusted remote's solve is attributed the same way. */
-	yyjson_mut_obj_add_strcpy(doc, val, "protocol", client->sv2 ? "SV2" : "SV1");
+	yyjson_mut_obj_add_strcpy(doc, val, "protocol", "SV1");
 	if (fdcxpool.remote)
 		yyjson_mut_obj_add_int(doc, val, "clientid", client->virtualid);
 	else
@@ -6260,11 +6255,6 @@ static void stratum_broadcast_updates(sdata_t *sdata, bool clean)
 	HASH_ITER(hh, sdata->stratum_instances, client, tmp) {
 		if (!client->user_instance)
 			continue;
-		/* Virtual SV2 sessions have no connector client; SV1 notify
-		 * would fail send and drop them. Work is pushed by
-		 * sv2_strat_on_work_update after this loop. */
-		if (client->sv2)
-			continue;
 		__inc_instance_ref(client);
 		ck_wunlock(&sdata->instance_lock);
 
@@ -6393,7 +6383,7 @@ static void parse_method(sdata_t *sdata, stratum_instance_t *client,
 	if (likely(cmdmatch(method, "mining.submit") && client->authorised)) {
 		json_params_t *jp = create_yyjson_params(client_id, method_val, params_val, id_val);
 
-		if (!stratifier_queue_share_work(false, jp))
+		if (!stratifier_queue_share_work(jp))
 			discard_json_params(jp);
 		return;
 	}
@@ -6964,8 +6954,8 @@ static void discard_json_params(json_params_t *jp)
 	free(jp);
 }
 
-/* Enqueue SV1 (json_params) or SV2 share job onto sshareq. */
-bool stratifier_queue_share_work(bool is_sv2, void *payload)
+/* Enqueue an SV1 (json_params) share job onto sshareq. */
+bool stratifier_queue_share_work(void *payload)
 {
 	sdata_t *sdata = fdcxpool.sdata;
 	struct shareq_item *si;
@@ -6973,7 +6963,6 @@ bool stratifier_queue_share_work(bool is_sv2, void *payload)
 	if (!sdata || !sdata->sshareq || !payload)
 		return false;
 	si = ckzalloc(sizeof(*si));
-	si->is_sv2 = is_sv2;
 	si->payload = payload;
 	if (!ckmsgq_add(sdata->sshareq, si)) {
 		free(si);
@@ -7353,22 +7342,7 @@ static void *statsupdate(void __maybe_unused *arg)
 			/* Look for clients that have been dropped which the
 			 * connector may not have been informed about and should
 			 * disconnect. */
-			if (client->sv2) {
-				/*
-				 * Virtual SV2 sessions have no connector TCP client
-				 * (no dropidle / test_client), but instance dsps are
-				 * still exposed via getclient(s) — idle-decay like SV1.
-				 */
-				if (client->authorised) {
-					per_tdiff = tvdiff(&now, &client->last_share);
-					if (per_tdiff > 60) {
-						decay_client(client, 0, &now);
-						idle_workers++;
-						if (per_tdiff > 600)
-							client->idle = true;
-					}
-				}
-			} else if (client->dropped)
+			if (client->dropped)
 				connector_drop_client(client->id);
 			else if (!client->authorised) {
 				/* Test for clients that haven't authed in over a minute
@@ -7937,21 +7911,6 @@ static void *zmqnotify(void __maybe_unused *arg)
 	return NULL;
 }
 
-
-/* Called from the main thread once a shutdown has been signalled (fdcxpool.shutdown
- * set), before the process exits. Waits, bounded, for the ipcnotify thread to
- * finish disconnecting from the mining IPC on its own thread-affine capnp
- * thread (it clears btc_mining_ctx when done). Safe to call unconditionally:
- * btc_mining_ctx is never set when the IPC interface is unused. */
-void stratifier_shutdown_ipc(void)
-{
-	int waited = 0;
-
-	/* Bound the wait comfortably above the ipcnotify wait window (5s) so it
-	 * has time to notice the shutdown, break out and disconnect. */
-	while (fdcxpool.btc_mining_ctx && waited++ < 200)
-		cksleep_ms(50);
-}
 
 void *stratifier(void *arg)
 {
