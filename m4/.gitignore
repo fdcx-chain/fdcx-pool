@@ -1,2 +1,0 @@
-# aclocal copies the m4 macros it needs (libtool, pkg-config, …) here at autogen time.
-*.m4

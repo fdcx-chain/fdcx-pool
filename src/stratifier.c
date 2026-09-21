@@ -452,17 +452,6 @@ static void notice_msg_entries(char_entry_t **entries)
 	}
 }
 
-static void info_msg_entries(char_entry_t **entries)
-{
-	char_entry_t *entry, *tmpentry;
-
-	DL_FOREACH_SAFE(*entries, entry, tmpentry) {
-		DL_DELETE(*entries, entry);
-		LOGINFO("%s", entry->buf);
-		free(entry->buf);
-		free(entry);
-	}
-}
 
 static const int witnessdata_size = 36; // commitment header + hash
 
@@ -826,48 +815,7 @@ static void ssend_bulk_append(sdata_t *sdata, ckmsg_t *bulk_send, const int mess
 
 /* As ssend_bulk_append but for high priority messages to be put at the front
  * of the list. */
-static void ssend_bulk_prepend(sdata_t *sdata, ckmsg_t *bulk_send, const int messages)
-{
-	ckmsgq_t *ssends = sdata->ssends;
-	ckmsg_t *tmp;
 
-	mutex_lock(ssends->lock);
-	tmp = ssends->msgs;
-	ssends->msgs = bulk_send;
-	ssends->messages += messages;
-	DL_CONCAT(ssends->msgs, tmp);
-	pthread_cond_signal(ssends->cond);
-	mutex_unlock(ssends->lock);
-}
-
-static yyjson_mut_doc *generate_workinfo(const workbase_t *wb, const char *func)
-{
-	yyjson_mut_doc *doc = yyjson_mut_doc_new(&ckyyalc);
-	yyjson_mut_val *val = yyjson_mut_obj(doc);
-	char cdfield[64];
-
-	yyjson_mut_doc_set_root(doc, val);
-
-	sprintf(cdfield, "%lu,%lu", wb->gentime.tv_sec, wb->gentime.tv_nsec);
-
-	yyjson_mut_obj_add_int(doc, val, "workinfoid", wb->id);
-	yyjson_mut_obj_add_strcpy(doc, val, "poolinstance", fdcxpool.name);
-	yyjson_mut_obj_add_strcpy(doc, val, "transactiontree", wb->txn_hashes);
-	yyjson_mut_obj_add_strcpy(doc, val, "prevhash", wb->prevhash);
-	yyjson_mut_obj_add_strcpy(doc, val, "coinbase1", wb->coinb1);
-	yyjson_mut_obj_add_strcpy(doc, val, "coinbase2", wb->coinb2);
-	yyjson_mut_obj_add_strcpy(doc, val, "version", wb->bbversion);
-	yyjson_mut_obj_add_strcpy(doc, val, "ntime", wb->ntime);
-	yyjson_mut_obj_add_strcpy(doc, val, "bits", wb->nbit);
-	yyjson_mut_obj_add_int(doc, val, "reward", wb->coinbasevalue);
-	yyjson_mut_obj_add_val(doc, val, "merklehash",
-			       yyjson_mut_val_mut_copy(doc, yyjson_mut_doc_get_root(wb->yymerkle_doc)));
-	yyjson_mut_obj_add_strcpy(doc, val, "createdate", cdfield);
-	yyjson_mut_obj_add_strcpy(doc, val, "createby", "code");
-	yyjson_mut_obj_add_strcpy(doc, val, "createcode", func);
-	yyjson_mut_obj_add_strcpy(doc, val, "createinet", fdcxpool.serverurl[0]);
-	return doc;
-}
 
 /* Entered with instance_lock held, make sure wb can't be pulled from us */
 static void __generate_userwb(sdata_t *sdata, workbase_t *wb, user_instance_t *user)
@@ -1400,64 +1348,6 @@ out:
 
 /* Calculate share diff and fill in hash and swap. Need to hold workbase read count */
 static double
-share_diff(char *coinbase, const uchar *enonce1bin, const workbase_t *wb, const char *nonce2,
-	   const uint32_t ntime32, uint32_t version_mask, const char *nonce,
-	   uchar *hash, uchar *swap, int *cblen)
-{
-	unsigned char merkle_root[32], merkle_sha[64];
-	uint32_t *data32, *swap32, benonce32;
-	char data[80];
-	int i;
-
-	memcpy(coinbase, wb->coinb1bin, wb->coinb1len);
-	*cblen = wb->coinb1len;
-	memcpy(coinbase + *cblen, enonce1bin, wb->enonce1constlen + wb->enonce1varlen);
-	*cblen += wb->enonce1constlen + wb->enonce1varlen;
-	hex2bin(coinbase + *cblen, nonce2, wb->enonce2varlen);
-	*cblen += wb->enonce2varlen;
-	memcpy(coinbase + *cblen, wb->coinb2bin, wb->coinb2len);
-	*cblen += wb->coinb2len;
-
-	gen_hash((uchar *)coinbase, merkle_root, *cblen);
-	memcpy(merkle_sha, merkle_root, 32);
-	for (i = 0; i < wb->merkles; i++) {
-		memcpy(merkle_sha + 32, &wb->merklebin[i], 32);
-		gen_hash(merkle_sha, merkle_root, 64);
-		memcpy(merkle_sha, merkle_root, 32);
-	}
-	data32 = (uint32_t *)merkle_sha;
-	swap32 = (uint32_t *)merkle_root;
-	flip_32(swap32, data32);
-
-	/* Copy the cached header binary and insert the merkle root */
-	memcpy(data, wb->headerbin, 80);
-	memcpy(data + 36, merkle_root, 32);
-
-	/* Update nVersion when version_mask is in use */
-	if (version_mask) {
-		version_mask = htobe32(version_mask);
-		data32 = (uint32_t *)data;
-		*data32 |= version_mask;
-	}
-
-	/* Insert the nonce value into the data */
-	hex2bin(&benonce32, nonce, 4);
-	data32 = (uint32_t *)(data + 64 + 12);
-	*data32 = benonce32;
-
-	/* Insert the ntime value into the data */
-	data32 = (uint32_t *)(data + 68);
-	*data32 = htobe32(ntime32);
-
-	/* Hash the share */
-	data32 = (uint32_t *)data;
-	swap32 = (uint32_t *)swap;
-	flip_80(swap32, data32);
-	fdcx_pow_hash(swap, hash);
-
-	/* Calculate the diff of the share here */
-	return diff_from_target(hash);
-}
 
 
 /* Entered with workbase readcount, grabs instance_lock. client_id is where the
@@ -1705,27 +1595,6 @@ static void drop_allclients(void)
 }
 
 /* Copy only the relevant parts of the master sdata for each subproxy */
-static sdata_t *duplicate_sdata(const sdata_t *sdata)
-{
-	sdata_t *dsdata = ckzalloc(sizeof(sdata_t));
-
-	/* Copy the transaction binaries for workbase creation */
-	memcpy(dsdata->txnbin, sdata->txnbin, 40);
-	memcpy(dsdata->dontxnbin, sdata->dontxnbin, 40);
-
-	/* Use the same work queues for all subproxies */
-	dsdata->ssends = sdata->ssends;
-	dsdata->srecvs = sdata->srecvs;
-	dsdata->sshareq = sdata->sshareq;
-	dsdata->sauthq = sdata->sauthq;
-	dsdata->stxnq = sdata->stxnq;
-
-	/* Give the sbuproxy its own workbase list and lock */
-	cklock_init(&dsdata->workbase_lock);
-	cksem_init(&dsdata->update_sem);
-	cksem_post(&dsdata->update_sem);
-	return dsdata;
-}
 
 
 /* Enter with instance_lock held */
@@ -1737,16 +1606,6 @@ static stratum_instance_t *__instance_by_id(sdata_t *sdata, const int64_t id)
 	return client;
 }
 
-static stratum_instance_t *instance_by_id(sdata_t *sdata, const int64_t id)
-{
-	stratum_instance_t *client;
-
-	ck_rlock(&sdata->instance_lock);
-	client = __instance_by_id(sdata, id);
-	ck_runlock(&sdata->instance_lock);
-
-	return client;
-}
 
 /* Increase the reference count of instance */
 static void __inc_instance_ref(stratum_instance_t *client)
@@ -1924,15 +1783,6 @@ static inline bool client_active(stratum_instance_t *client)
 }
 
 
-static bool valid_ip_address(const char *address)
-{
-	struct in6_addr addr;
-
-	if (unlikely(!address[0]))
-		return false;
-	return (inet_pton(AF_INET, address, &addr) == 1 ||
-		inet_pton(AF_INET6, address, &addr) == 1);
-}
 
 /* Ask the connector asynchronously to send us dropclient commands if this
  * client no longer exists. */
@@ -4768,68 +4618,9 @@ static void free_smsg(smsg_t *msg)
 
 /* Even though we check the results locally in node mode, check the upstream
  * results in case of runs of invalids. */
-static void parse_share_result(stratum_instance_t *client, yyjson_mut_val *val)
-{
-	time_t now_t;
-	ts_t now;
 
-	if (likely(yyjson_mut_is_true(val))) {
-		client->upstream_invalid = 0;
-		return;
-	}
-	ts_realtime(&now);
-	now_t = now.tv_sec;
-	if (client->upstream_invalid < client->last_share.tv_sec || !client->upstream_invalid)
-		client->upstream_invalid = now_t;
-	else if (client->upstream_invalid && client->upstream_invalid < now_t - 150) {
-		LOGNOTICE("Client %s upstream rejects for 150s, disconnecting", client->identity);
-		connector_drop_client(client->id);
-		client->reject = 3;
-	}
-}
 
-static void parse_diff(stratum_instance_t *client, yyjson_mut_val *val)
-{
-	double diff = yyjson_mut_get_num(yyjson_mut_arr_get(val, 0));
 
-	/* Avoid undefined behaviour casting non finite or out of range
-	 * values to the int64_t client diff */
-	if (unlikely(!isfinite(diff) || diff < 0 || diff > 1e18)) {
-		LOGINFO("Discarding invalid diff %lf for client %s", diff, client->identity);
-		return;
-	}
-	/* We only really care about integer diffs so clamp the lower limit to
-	 * 1 or it will round down to zero, and a zero client diff is a divide
-	 * by zero in the vardiff calculation of add_submit(). */
-	if (unlikely(diff < 1))
-		diff = 1;
-	LOGINFO("Set client %s to diff %lf", client->identity, diff);
-	client->diff = diff;
-}
-
-static void parse_subscribe_result(stratum_instance_t *client, yyjson_mut_val *val)
-{
-	int len;
-
-	strncpy(client->enonce1, yyjson_mut_get_str(yyjson_mut_arr_get(val, 1)) ? : "", 16);
-	client->enonce1[16] = '\0';
-	len = strlen(client->enonce1) / 2;
-	hex2bin(client->enonce1bin, client->enonce1, len);
-	memcpy(&client->enonce1_64, client->enonce1bin, 8);
-	LOGINFO("Client %s got enonce1 %lx string %s", client->identity, client->enonce1_64, client->enonce1);
-}
-
-static void parse_authorise_result(sdata_t *sdata, stratum_instance_t *client,
-				   yyjson_mut_val *val)
-{
-	if (!yyjson_mut_is_true(val)) {
-		LOGNOTICE("Client %s was not authorised upstream, dropping", client->identity);
-		client->authorised = false;
-		connector_drop_client(client->id);
-		drop_client(sdata, client->id);
-	} else
-		LOGINFO("Client %s was authorised upstream", client->identity);
-}
 
 
 
@@ -4904,35 +4695,6 @@ static yyjson_mut_val *get_hash_transactions(sdata_t *sdata, yyjson_mut_doc *doc
 	return txn_array;
 }
 
-static yyjson_mut_doc *get_reqtxns(sdata_t *sdata, yyjson_mut_val *val, bool downstream)
-{
-	yyjson_mut_val *hashes = yyjson_mut_obj_get(val, "hash");
-	yyjson_mut_doc *doc, *ret = NULL;
-	yyjson_mut_val *txns, *root;
-	int requested, found;
-
-	if (unlikely(!hashes) || !yyjson_mut_is_arr(hashes))
-		goto out;
-	requested = yyjson_mut_arr_size(hashes);
-	if (unlikely(!requested))
-		goto out;
-
-	doc = yyjson_mut_doc_new(&ckyyalc);
-	txns = get_hash_transactions(sdata, doc, hashes);
-	found = yyjson_mut_arr_size(txns);
-	if (found) {
-		root = yyjson_mut_obj(doc);
-		yyjson_mut_obj_add_strcpy(doc, root, "method", stratum_msgs[SM_TRANSACTIONS]);
-		yyjson_mut_obj_add_val(doc, root, "transaction", txns);
-		yyjson_mut_doc_set_root(doc, root);
-		ret = doc;
-		LOGINFO("Sending %d found of %d requested txns %s", found, requested,
-			downstream ? "downstream" : "upstream");
-	} else
-		yyjson_mut_doc_free(doc);
-out:
-	return ret;
-}
 
 
 

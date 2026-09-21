@@ -14,10 +14,12 @@ source files.
 ## Modifications by FearDC (FDCX), 2026 (all under GPL-3.0)
 - PoW share-hash changed from double-SHA256 to **FDCXHash** (via the `fdcx_pow` shim;
   links `src/fdcx-hash`).
-- Build/link wiring for FDCXHash and vendored libsecp256k1.
+- Build/link wiring for FDCXHash.
 - Product/binary rebrand **ckpool → fdcxpool** (package, binaries, filenames,
   process names); Bitcoin-named config keys and runtime log strings rebranded to FDCX.
+- Trimmed to a V1-only pool: removed Stratum V2 (+ vendored libsecp256k1/libsodium),
+  the Cap'n Proto mining-IPC bridge, the SHA-256 asm, and the proxy / passthrough /
+  node / trusted-remote cluster modes.
 
 ## Third-party components
-- Vendored **libsecp256k1** (`src/secp256k1`) retains its own MIT license and headers.
 - **FDCXHash** (`src/fdcx-hash`) is MPL-2.0.

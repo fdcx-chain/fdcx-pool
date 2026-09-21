@@ -1385,17 +1385,6 @@ static void parse_btcds(yyjson_val *arr_val, const int arr_size)
 }
 
 
-/* Grow bool parallel arrays to new_n, zero-filling any new slots. */
-static bool *grow_bools(bool *old, int old_n, int new_n)
-{
-	bool *p = ckzalloc(sizeof(bool) * new_n);
-
-	if (old && old_n > 0)
-		memcpy(p, old, sizeof(bool) * ((old_n < new_n) ? old_n : new_n));
-	free(old);
-	return p;
-}
-
 static bool parse_serverurls(yyjson_val *arr_val)
 {
 	bool ret = false;

@@ -177,13 +177,6 @@ static void __inc_instance_ref(client_instance_t *client)
 	client->ref++;
 }
 
-static void inc_instance_ref(cdata_t *cdata, client_instance_t *client)
-{
-	ck_wlock(&cdata->lock);
-	__inc_instance_ref(client);
-	ck_wunlock(&cdata->lock);
-}
-
 /* Increase the reference count of instance */
 static void __dec_instance_ref(client_instance_t *client)
 {
@@ -1020,7 +1013,6 @@ static void
 _send_client_yyjson(cdata_t *cdata, int64_t client_id, yyjson_mut_doc *doc,
 		    const char *file, const char *func, const int line)
 {
-	client_instance_t *client;
 	char *msg;
 
 	if (unlikely(!doc)) {

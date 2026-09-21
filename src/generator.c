@@ -89,12 +89,6 @@ enum proxy_stat {
 	STATUS_FAIL
 };
 
-static const char *proxy_status[] = {
-	"Initial",
-	"Success",
-	"Failed"
-};
-
 /* Per proxied pool instance data */
 struct proxy_instance {
 	UT_hash_handle hh; /* Proxy list */

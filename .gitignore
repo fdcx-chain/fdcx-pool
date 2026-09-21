@@ -1,48 +1,9 @@
-*.o
-*.bin
-*.la
-*.lo
-
-autom4te.cache
-.deps
-
-Makefile
-Makefile.in
-INSTALL
-aclocal.m4
-configure
-depcomp
-missing
-install-sh
-stamp-h1
-compile
-config.log
-config.status
-config.guess
-config.sub
-
-*~
-logs/*
-
-config.h.in
-config.h
-
-mkinstalldirs
-
-*.swp
-# out-of-tree build dir — binaries at build/src/, FDCXHash at build/fdcxhash-build/.
-# Kept in the repo (empty, via .gitkeep) so `cd build && ../configure` needs no mkdir.
+# Out-of-tree CMake build dir — binaries at build/, FDCXHash at build/fdcxhash-build/.
+# Kept in the repo (empty, via .gitkeep) so `cmake -S . -B build` needs no mkdir.
 /build/*
 !/build/.gitkeep
-ltmain.sh
 
-*.m4
-
-.libs/
-
-libtool
-
-test-driver
-
-# standalone KAT binary (built in the source root per COMPILE.md; make check builds it under build/)
-kat_fdcx_pow
+# editor / misc
+*~
+*.swp
+*.o
