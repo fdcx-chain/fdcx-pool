@@ -3311,6 +3311,7 @@ static bool new_enonce1(sdata_t *ckp_sdata, sdata_t *sdata, stratum_instance_t *
 }
 
 static void stratum_send_message(sdata_t *sdata, const stratum_instance_t *client, const char *msg);
+static void stratum_send_diff(sdata_t *sdata, const stratum_instance_t *client);
 
 static int int_from_sessionid(const char *sessionid)
 {
