@@ -62,9 +62,6 @@ sudo ./install-ckpool-solo.sh
 
 - Library for use by other software.
 
-See the related file [README-CKPOOL_MODES.md](README-CKPOOL_MODES.md) for
-detailed explanations of the various modes of operation.
-
 ### Features
 
 - Bitcoind communication to unmodified bitcoind with multiple failover to local

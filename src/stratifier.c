@@ -1008,7 +1008,6 @@ static void add_base(sdata_t *sdata, workbase_t *wb, bool *new_block)
 	 * on different networks (mainnet + testnet thrashing the global). */
 	double old_diff = stats->network_diff;
 	workbase_t *tmp, *tmpa;
-	bool update_global;
 	int len, ret;
 
 	ts_realtime(&wb->gentime);
@@ -1021,40 +1020,16 @@ static void add_base(sdata_t *sdata, workbase_t *wb, bool *new_block)
 		wb->network_diff = 1;
 	stats->network_diff = wb->network_diff;
 
-	/* Pool hashrate-%-of-network reporting: only the preferred parent
-	 * updates the shared copy so multi-network configs do not thrash it. */
-	update_global = !fdcxpool.proxy;
-	if (fdcxpool.proxy && sdata->subproxy) {
-		proxy_t *cur;
+	ckp_sdata->stats.network_diff = wb->network_diff;
 
-		mutex_lock(&ckp_sdata->proxy_lock);
-		cur = ckp_sdata->proxy;
-		update_global = !cur || sdata->subproxy->parent == cur;
-		mutex_unlock(&ckp_sdata->proxy_lock);
-	}
-	if (update_global)
-		ckp_sdata->stats.network_diff = wb->network_diff;
-
-	if (wb->network_diff != old_diff) {
-		if (fdcxpool.proxy && sdata->subproxy)
-			LOGWARNING("Network diff set to %.1f (proxy %d:%d)",
-				   wb->network_diff, sdata->subproxy->id,
-				   sdata->subproxy->subid);
-		else
-			LOGWARNING("Network diff set to %.1f", wb->network_diff);
-	}
+	if (wb->network_diff != old_diff)
+		LOGWARNING("Network diff set to %.1f", wb->network_diff);
 	len = strlen(fdcxpool.logdir) + 8 + 1 + 16 + 1;
 	wb->logdir = ckzalloc(len);
 
-	/* In proxy mode, the wb->id is received in the notify update and
-	 * we set workbase_id from it. In server mode the stratifier is
-	 * setting the workbase_id */
 	ck_wlock(&sdata->workbase_lock);
 	ckp_sdata->workbases_generated++;
-	if (!fdcxpool.proxy)
-		wb->mapped_id = wb->id = sdata->workbase_id++;
-	else
-		sdata->workbase_id = wb->id;
+	wb->mapped_id = wb->id = sdata->workbase_id++;
 	if (strncmp(wb->prevhash, sdata->lasthash, 64)) {
 		char bin[32], swap[32];
 
@@ -1178,7 +1153,7 @@ static bool add_txn(sdata_t *sdata, txntable_t **txns, const char *hash,
 	}
 
 	txn->seen = true;
-	if (!local || fdcxpool.node)
+	if (!local)
 		txn->refcount = REFCOUNT_REMOTE;
 	else
 		txn->refcount = REFCOUNT_LOCAL;
@@ -3026,9 +3001,8 @@ static stratum_instance_t *__stratum_add_instance(int64_t id, const char *addres
 	client->id = id;
 	client->session_id = ++sdata->session_id;
 	snprintf(client->address, sizeof(client->address), "%s", address);
-	/* Sanity check to not overflow lookup in fdcxpool.serverurl[]. A negative
-	 * index would read before the allocation in the trusted[]/nodeserver[]
-	 * checks as well, so bound both ends. */
+	/* Sanity check to not overflow lookup in fdcxpool.serverurl[]. Bound both
+	 * ends against a negative or out-of-range index. */
 	if (server < 0 || server >= fdcxpool.serverurls)
 		server = 0;
 	client->server = server;
@@ -3254,11 +3228,6 @@ static void stratum_broadcast(sdata_t *sdata, yyjson_mut_doc *doc, const int msg
 		return;
 	}
 
-	if (fdcxpool.node) {
-		yyjson_mut_doc_free(doc);
-		return;
-	}
-
 	root = yyjson_mut_doc_get_root(doc);
 	if (unlikely(!root)) {
 		LOGERR("Failed to get root in stratum_yybroadcast");
@@ -3306,13 +3275,6 @@ static void stratum_add_yysend(sdata_t *sdata, yyjson_mut_doc *doc, const int64_
 {
 	int64_t remote_id;
 	smsg_t *msg;
-
-	if (fdcxpool.node) {
-		/* Node shouldn't be sending any messages as it only uses the
-		 * stratifier for monitoring activity. */
-		yyjson_mut_doc_free(doc);
-		return;
-	}
 
 	if ((remote_id = subclient(client_id))) {
 		stratum_instance_t *remote = ref_instance_by_id(sdata, remote_id);

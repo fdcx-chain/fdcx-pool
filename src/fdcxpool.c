@@ -1415,9 +1415,6 @@ static bool parse_serverurls(yyjson_val *arr_val)
 	fdcxpool.serverurls = arr_size;
 	fdcxpool.serverurl = ckalloc(sizeof(char *) * arr_size);
 	fdcxpool.server_highdiff = ckzalloc(sizeof(bool) * arr_size);
-	fdcxpool.nodeserver = ckzalloc(sizeof(bool) * arr_size);
-	fdcxpool.trusted = ckzalloc(sizeof(bool) * arr_size);
-	fdcxpool.passthroughserver = ckzalloc(sizeof(bool) * arr_size);
 	for (i = 0; i < arr_size; i++) {
 		yyjson_val *val = yyjson_arr_get(arr_val, i);
 
@@ -1488,9 +1485,6 @@ static void parse_config(void)
 			fdcxpool.serverurl[0] = url;
 			fdcxpool.serverurls = 1;
 			fdcxpool.server_highdiff = ckzalloc(sizeof(bool));
-			fdcxpool.nodeserver = ckzalloc(sizeof(bool));
-			fdcxpool.trusted = ckzalloc(sizeof(bool));
-			fdcxpool.passthroughserver = ckzalloc(sizeof(bool));
 		}
 	}
 	yyjson_obj_get_int64(&fdcxpool.mindiff, json_conf, "mindiff");
@@ -1851,9 +1845,6 @@ int main(int argc, char **argv)
 		ASPRINTF(&fdcxpool.serverurl[0], "0.0.0.0:%d", 3333);
 		fdcxpool.serverurls = 1;
 		fdcxpool.server_highdiff = ckzalloc(sizeof(bool));
-		fdcxpool.nodeserver = ckzalloc(sizeof(bool));
-		fdcxpool.trusted = ckzalloc(sizeof(bool));
-		fdcxpool.passthroughserver = ckzalloc(sizeof(bool));
 		LOGWARNING("No serverurl configured, defaulting stratum listen to %s",
 			   fdcxpool.serverurl[0]);
 	}

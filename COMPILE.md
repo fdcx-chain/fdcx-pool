@@ -80,6 +80,18 @@ Stratum listens on `13330` (testnet) / `3330` (mainnet); node RPC (`13328`/`3328
 localhost. **Solo mode is the `-B` CLI flag** (not a config key). See `fdcx-testnet.conf`'s
 inline notes for the full option list.
 
+**ZMQ fast block-notify (optional, needs `libzmq3-dev` at build time).** For it to work,
+`fdcxd` must publish on the endpoint the pool's `zmqblock` config points at (default
+`tcp://127.0.0.1:28332`) — add to `fdcx.conf` and restart the node:
+
+```
+zmqpubhashblock=tcp://127.0.0.1:28332
+```
+
+With both sides matching, the pool builds a fresh template the instant a block lands (fewer
+stale shares). If the node doesn't publish, the pool falls back to polling (`blockpoll`) — no
+harm, just slower to notice new blocks. The `configure` summary shows `ZMQ: yes/no`.
+
 Miners connect with:
 ```bash
 fdcxminer -P stratum+tcp://<tfdcx address>@<pool host>:13330

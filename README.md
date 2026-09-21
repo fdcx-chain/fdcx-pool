@@ -41,6 +41,5 @@ fdcxminer -P stratum+tcp://<tfdcx address>@<pool host>:13330
 
 GPL-3.0, inherited from ckpool — see [COPYING](COPYING) and **[NOTICE.md](NOTICE.md)** for the
 fork's copyright and change notice (Con Kolivas's copyright is preserved). Upstream docs are
-kept as `README-CKPOOL*.md`, `README-CKPROXY.md`, `README-SECURITY.md`, `README-SOLOMINING.md`,
-and the upstream changelog as `ChangeLog`; the fork's own history is in
-[CHANGELOG.md](CHANGELOG.md).
+kept as `README-CKPOOL.md`, `README-SECURITY.md`, `README-SOLOMINING.md`, and the upstream
+changelog as `ChangeLog`; the fork's own history is in [CHANGELOG.md](CHANGELOG.md).

@@ -281,10 +281,6 @@ struct fdcxpool_instance {
 	char **serverurl; // Array of URLs to bind our server/proxy to
 	int serverurls; // Number of server bindings
 	bool *server_highdiff; // If this server is highdiff
-	bool *nodeserver; // If this server URL serves node information
-	bool *trusted; // If this server URL accepts trusted remote nodes
-	bool *passthroughserver; // If this server URL accepts passthrough clients
-
 	int update_interval; // Seconds between stratum updates
 
 	uint32_t version_mask; // Bits which set to true means allow miner to modify those bits
