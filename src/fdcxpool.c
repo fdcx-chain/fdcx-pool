@@ -651,7 +651,7 @@ static int recv_available(connsock_t *cs)
  * and -1 on error. */
 int read_socket_line(connsock_t *cs, float *timeout)
 {
-	bool quiet = fdcxpool.proxy | fdcxpool.remote;
+	bool quiet = false;
 	char *eom = NULL;
 	tv_t start, now;
 	float diff;
@@ -1806,7 +1806,7 @@ int main(int argc, char **argv)
 	fdcxpool.tndonaddress = "tb1qdxclx2qxdh0g67j27v6y6ls0xm9cl2w2xktjq2";
 	fdcxpool.rtdonaddress = "bcrt1qlk935ze2fsu86zjp395uvtegztrkaezawxx0wf";
 
-	if (!fdcxpool.btcaddress && !fdcxpool.btcsolo && !fdcxpool.proxy)
+	if (!fdcxpool.btcaddress && !fdcxpool.btcsolo)
 		quit(0, "Non solo mining must have a btcaddress in config, aborting!");
 	if (!fdcxpool.blockpoll)
 		fdcxpool.blockpoll = 100;
@@ -1814,11 +1814,9 @@ int main(int argc, char **argv)
 		fdcxpool.nonce1length = 4;
 	else if (fdcxpool.nonce1length < 2 || fdcxpool.nonce1length > 8)
 		quit(0, "Invalid nonce1length %d specified, must be 2~8", fdcxpool.nonce1length);
-	if (!fdcxpool.nonce2length) {
-		/* nonce2length is zero by default in proxy mode */
-		if (!fdcxpool.proxy)
-			fdcxpool.nonce2length = 8;
-	} else if (fdcxpool.nonce2length < 2 || fdcxpool.nonce2length > 8)
+	if (!fdcxpool.nonce2length)
+		fdcxpool.nonce2length = 8;
+	else if (fdcxpool.nonce2length < 2 || fdcxpool.nonce2length > 8)
 		quit(0, "Invalid nonce2length %d specified, must be 2~8", fdcxpool.nonce2length);
 	if (!fdcxpool.update_interval)
 		fdcxpool.update_interval = 30;

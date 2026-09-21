@@ -273,7 +273,7 @@ static bool server_alive(server_instance_t *si, bool pinging)
 			fdcxpool.btcaddress = fdcxpool.rtdonaddress;
 	}
 
-	if (!fdcxpool.node && !validate_address(cs, fdcxpool.btcaddress, &fdcxpool.script, &fdcxpool.segwit)) {
+	if (!validate_address(cs, fdcxpool.btcaddress, &fdcxpool.script, &fdcxpool.segwit)) {
 		LOGWARNING("Invalid btcaddress: %s !", fdcxpool.btcaddress);
 		goto out;
 	}

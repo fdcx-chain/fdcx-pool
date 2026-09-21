@@ -4302,15 +4302,9 @@ retry:
 		end_t = time(NULL);
 		if (end_t - sdata->update_time >= fdcxpool.update_interval) {
 			sdata->update_time = end_t;
-			if (!fdcxpool.proxy) {
-				LOGDEBUG("%ds elapsed in strat_loop, updating gbt base",
-					 fdcxpool.update_interval);
-				update_base(sdata, GEN_NORMAL);
-			} else if (!fdcxpool.passthrough) {
-				LOGDEBUG("%ds elapsed in strat_loop, pinging miners",
-					 fdcxpool.update_interval);
-				broadcast_ping(sdata);
-			}
+			LOGDEBUG("%ds elapsed in strat_loop, updating gbt base",
+				 fdcxpool.update_interval);
+			update_base(sdata, GEN_NORMAL);
 		}
 
 		umsg = get_unix_msg(pi);
@@ -4511,24 +4505,7 @@ static void __fill_enonce1data(const workbase_t *wb, stratum_instance_t *client)
  * Needs to be entered with client holding a ref count. */
 static bool new_enonce1(sdata_t *ckp_sdata, sdata_t *sdata, stratum_instance_t *client)
 {
-	proxy_t *proxy = NULL;
 	uint64_t enonce1;
-
-	if (fdcxpool.proxy) {
-		if (!ckp_sdata->proxy)
-			return false;
-
-		mutex_lock(&ckp_sdata->proxy_lock);
-		proxy = sdata->subproxy;
-		client->proxyid = proxy->id;
-		client->subproxyid = proxy->subid;
-		mutex_unlock(&ckp_sdata->proxy_lock);
-
-		if (proxy->clients >= proxy->max_clients) {
-			LOGWARNING("Proxy reached max clients %"PRId64, proxy->max_clients);
-			return false;
-		}
-	}
 
 	/* Still initialising */
 	if (unlikely(!sdata->current_workbase))
@@ -4542,12 +4519,6 @@ static bool new_enonce1(sdata_t *ckp_sdata, sdata_t *sdata, stratum_instance_t *
 	enonce1 = le64toh(ckp_sdata->enonce1_64);
 	enonce1++;
 	client->enonce1_64 = ckp_sdata->enonce1_64 = htole64(enonce1);
-	if (proxy) {
-		client->proxy = proxy;
-		proxy->clients++;
-		proxy->bound_clients++;
-		proxy->parent->combined_clients++;
-	}
 	ck_wunlock(&ckp_sdata->instance_lock);
 
 	ck_rlock(&sdata->workbase_lock);
@@ -4648,52 +4619,6 @@ out:
 	return ret;
 }
 
-static int userid_from_sessionid(sdata_t *sdata, const int session_id)
-{
-	session_t *session;
-	int ret = -1;
-
-	ck_wlock(&sdata->instance_lock);
-	HASH_FIND_INT(sdata->disconnected_sessions, &session_id, session);
-	if (!session)
-		goto out_unlock;
-	HASH_DEL(sdata->disconnected_sessions, session);
-	sdata->stats.disconnected--;
-	ret = session->userid;
-	dealloc(session);
-out_unlock:
-	ck_wunlock(&sdata->instance_lock);
-
-	if (ret != -1)
-		LOGINFO("Found old session id %d for userid %d", session_id, ret);
-	return ret;
-}
-
-static int userid_from_sessionip(sdata_t *sdata, const char *address)
-{
-	session_t *session, *tmp;
-	int ret = -1;
-
-	ck_wlock(&sdata->instance_lock);
-	HASH_ITER(hh, sdata->disconnected_sessions, session, tmp) {
-		if (!strcmp(session->address, address)) {
-			ret = session->userid;
-			break;
-		}
-	}
-	if (ret == -1)
-		goto out_unlock;
-	HASH_DEL(sdata->disconnected_sessions, session);
-	sdata->stats.disconnected--;
-	dealloc(session);
-out_unlock:
-	ck_wunlock(&sdata->instance_lock);
-
-	if (ret != -1)
-		LOGINFO("Found old session address %s for userid %d", address, ret);
-	return ret;
-}
-
 /* Create a yyjson_mut_doc with just one string as the only entry */
 static yyjson_mut_doc *yyjson_string(const char *msg)
 {
@@ -4707,7 +4632,7 @@ static yyjson_mut_doc *parse_subscribe(stratum_instance_t *client, const int64_t
 				       yyjson_mut_val *params_val)
 {
 	sdata_t *sdata, *ckp_sdata = fdcxpool.sdata;
-	int session_id = 0, userid = -1;
+	int session_id = 0;
 	bool old_match = false;
 	yyjson_mut_doc *doc;
 	char sessionid[12];
@@ -4720,7 +4645,7 @@ static yyjson_mut_doc *parse_subscribe(stratum_instance_t *client, const int64_t
 	}
 
 	sdata = select_sdata(ckp_sdata, 0);
-	if (unlikely(!fdcxpool.node && (!sdata || !sdata->current_workbase))) {
+	if (unlikely(!sdata || !sdata->current_workbase)) {
 		LOGWARNING("Failed to provide subscription due to no %s", sdata ? "current workbase" : "sdata");
 		stratum_send_message(ckp_sdata, client, "Pool Initialising");
 		return yyjson_string("Initialising");
@@ -4744,7 +4669,7 @@ static yyjson_mut_doc *parse_subscribe(stratum_instance_t *client, const int64_t
 			session_id = int_from_sessionid(buf);
 			LOGDEBUG("Found old session id %d", session_id);
 		}
-		if (!fdcxpool.proxy && session_id && !subclient(client_id)) {
+		if (session_id && !subclient(client_id)) {
 			if ((client->enonce1_64 = disconnected_sessionid_exists(sdata, session_id, client_id))) {
 				sprintf(client->enonce1, "%016lx", client->enonce1_64);
 				old_match = true;
@@ -4761,37 +4686,7 @@ static yyjson_mut_doc *parse_subscribe(stratum_instance_t *client, const int64_t
 	if (strcasestr(client->useragent, "gminer"))
 		client->messages = true;
 
-	/* We got what we needed */
-	if (fdcxpool.node)
-		return NULL;
-
-	if (fdcxpool.proxy) {
-		/* Use the session_id to tell us which user this was.
-			* If it's not available, see if there's an IP address
-			* which matches a recently disconnected session. */
-		if (session_id)
-			userid = userid_from_sessionid(ckp_sdata, session_id);
-		if (userid == -1)
-			userid = userid_from_sessionip(ckp_sdata, client->address);
-		if (userid != -1) {
-			sdata_t *user_sdata = select_sdata(ckp_sdata, userid);
-
-			/* Only adopt the user's own proxy once it has work. The
-			 * check at the top of this function was made against the
-			 * sdata we started with, and a subproxy that has not yet
-			 * had its first workbase would subscribe the client
-			 * against a NULL one. Staying put costs the affinity, not
-			 * the subscription. */
-			if (user_sdata && user_sdata->current_workbase)
-				sdata = user_sdata;
-		}
-	}
-
 	client->sdata = sdata;
-	if (fdcxpool.proxy) {
-		LOGINFO("Current %d, selecting proxy %d:%d for client %s", ckp_sdata->proxy->id,
-			sdata->subproxy->id, sdata->subproxy->subid, client->identity);
-	}
 
 	if (!old_match) {
 		/* Create a new extranonce1 based on a uint64_t pointer */
@@ -5218,7 +5113,7 @@ static user_instance_t *generate_user(stratum_instance_t *client,
 	__inc_worker(sdata,user, worker);
 	ck_wunlock(&sdata->instance_lock);
 
-	if (!fdcxpool.proxy && (new_user || !user->btcaddress)) {
+	if (new_user || !user->btcaddress) {
 		/* Is this a btc address based username? */
 		if (generator_checkaddr(username, &user->script, &user->segwit)) {
 			user->btcaddress = true;
@@ -5233,18 +5128,6 @@ static user_instance_t *generate_user(stratum_instance_t *client,
 	return user;
 }
 
-static void check_global_user(user_instance_t *user, stratum_instance_t *client)
-{
-	sdata_t *sdata = fdcxpool.sdata;
-	proxy_t *proxy = best_proxy(sdata);
-	int proxyid = proxy->id;
-	char buf[256];
-
-	sprintf(buf, "globaluser=%d:%d:%"PRId64":%s,%s", proxyid, user->id, client->id,
-		user->username, client->password);
-	send_proc(fdcxpool.generator,buf);
-}
-
 /* Manage the response to auth, client must hold ref */
 static void client_auth(stratum_instance_t *client, user_instance_t *user,
 			const bool ret)
@@ -5252,13 +5135,7 @@ static void client_auth(stratum_instance_t *client, user_instance_t *user,
 	if (ret) {
 		client->authorised = ret;
 		user->authorised = ret;
-		if (fdcxpool.proxy) {
-			LOGNOTICE("Authorised client %s to proxy %d:%d, worker %s as user %s",
-				  client->identity, client->proxyid, client->subproxyid,
-			          client->workername, user->username);
-			if (fdcxpool.userproxy)
-				check_global_user(user, client);
-		} else {
+		{
 			LOGNOTICE("Authorised client %s %s worker %s as user %s",
 				  client->identity, client->address, client->workername,
 				  user->username);
@@ -5375,10 +5252,7 @@ static bool parse_authorise(stratum_instance_t *client, yyjson_mut_val *params_v
 	if (!fdcxpool.btcsolo || client->user_instance->btcaddress)
 		ret = true;
 
-	/* We do the preauth etc. in remote mode, and leave final auth to
-	 * upstream pool to complete. */
-	if (!fdcxpool.remote || fdcxpool.btcsolo)
-		client_auth(client, user, ret);
+	client_auth(client, user, ret);
 out:
 	if (fdcxpool.btcsolo && ret && !client->remote) {
 		sdata_t *sdata = fdcxpool.sdata;
@@ -5476,10 +5350,7 @@ static void add_submit(stratum_instance_t *client, const double diff, const bool
 
 	ck_rlock(&sdata->workbase_lock);
 	next_blockid = sdata->workbase_id;
-	if (fdcxpool.proxy)
-		network_diff = sdata->current_workbase->diff;
-	else
-		network_diff = sdata->current_workbase->network_diff;
+	network_diff = sdata->current_workbase->network_diff;
 	ck_runlock(&sdata->workbase_lock);
 
 	if (unlikely(!client->first_share.tv_sec)) {
@@ -5497,11 +5368,6 @@ static void add_submit(stratum_instance_t *client, const double diff, const bool
 	decay_user(user, diff, &now_t);
 	copy_tv(&user->last_share, &now_t);
 	client->idle = false;
-
-	/* Once we've updated user/client statistics in node mode, we can't
-	 * alter diff ourselves. */
-	if (fdcxpool.node)
-		return;
 
 	client->ssdc++;
 	bdiff = sane_tdiff(&now_t, &client->first_share);
@@ -5622,8 +5488,7 @@ test_blocksolve(const stratum_instance_t *client, const workbase_t *wb, const uc
 	}
 
 	LOGWARNING("Possible %sblock solve diff %lf !", stale ? "stale share " : "", diff);
-	/* Can't submit a block in proxy mode without the transactions */
-	if (!fdcxpool.node && wb->proxy)
+	if (wb->proxy)
 		return;
 
 	ts_realtime(&ts_now);
@@ -5643,10 +5508,7 @@ test_blocksolve(const stratum_instance_t *client, const workbase_t *wb, const uc
 	/* Which stratum the solving miner was speaking. Travels with the block
 	 * data so a trusted remote's solve is attributed the same way. */
 	yyjson_mut_obj_add_strcpy(doc, val, "protocol", "SV1");
-	if (fdcxpool.remote)
-		yyjson_mut_obj_add_int(doc, val, "clientid", client->virtualid);
-	else
-		yyjson_mut_obj_add_int(doc, val, "clientid", client->id);
+	yyjson_mut_obj_add_int(doc, val, "clientid", client->id);
 	yyjson_mut_obj_add_strcpy(doc, val, "enonce1", client->enonce1);
 	yyjson_mut_obj_add_strcpy(doc, val, "nonce2", nonce2);
 	yyjson_mut_obj_add_strcpy(doc, val, "nonce", nonce);
@@ -6054,7 +5916,7 @@ out_nowb:
 
 	doc = yyjson_mut_pack("{sIsIsssssssssfsfsssbsssissssssssssssssss}",
 		"workinfoid", id,
-		"clientid", fdcxpool.remote ? client->virtualid : client->id,
+		"clientid", client->id,
 		"enonce1", client->enonce1,
 		"nonce2", nonce2,
 		"nonce", nonce,
@@ -6092,10 +5954,7 @@ out:
 			client->first_invalid = now_t;
 		else if (client->first_invalid && client->first_invalid < now_t - 180 && client->reject < 3) {
 			LOGNOTICE("Client %s rejecting for 180s, disconnecting", client->identity);
-			if (fdcxpool.node)
-				connector_drop_client(client->id);
-			else
-				stratum_send_message(sdata, client, "Disconnecting for continuous invalid shares");
+			stratum_send_message(sdata, client, "Disconnecting for continuous invalid shares");
 			client->reject = 3;
 		} else if (client->first_invalid && client->first_invalid < now_t - 120 && client->reject < 2) {
 			LOGNOTICE("Client %s rejecting for 120s, reconnecting", client->identity);
@@ -6160,10 +6019,7 @@ static void stratum_send_update(sdata_t *sdata, const int64_t client_id, const b
 	yyjson_mut_doc *doc;
 
 	if (unlikely(!sdata->current_workbase)) {
-		if (!fdcxpool.proxy)
-			LOGWARNING("No current workbase to send stratum update");
-		else
-			LOGDEBUG("No current workbase to send stratum update for client %"PRId64, client_id);
+		LOGWARNING("No current workbase to send stratum update");
 		return;
 	}
 
@@ -6717,7 +6573,7 @@ static void parse_instance_msg(sdata_t *sdata, smsg_t *msg, stratum_instance_t *
 	/* At startup we block until there's a current workbase otherwise we
 	 * will reject miners with the initialising message. A slightly delayed
 	 * response to subscribe is better tolerated. */
-	while (unlikely(!fdcxpool.proxy && !sdata->current_workbase)) {
+	while (unlikely(!sdata->current_workbase)) {
 		cksleep_ms(100);
 		if (!(++delays % 50))
 			LOGWARNING("%d Second delay waiting for fdcxd at startup", delays / 10);
@@ -7560,52 +7416,6 @@ static void *statsupdate(void __maybe_unused *arg)
 		fclose(fp);
 
 out_status:
-		if (fdcxpool.proxy && sdata->proxy) {
-			proxy_t *proxy, *proxytmp, *subproxy, *subtmp;
-
-			mutex_lock(&sdata->proxy_lock);
-			doc = yyjson_mut_pack("{si,si,si}",
-				   "current", sdata->proxy->id,
-				   "active", HASH_COUNT(sdata->proxies),
-				   "total", sdata->proxy_count);
-			mutex_unlock(&sdata->proxy_lock);
-
-			s = yyjson_mut_write(doc, 0, NULL);
-			yyjson_mut_doc_free(doc);
-			LOGNOTICE("Proxy:%s", s);
-			dealloc(s);
-
-			mutex_lock(&sdata->proxy_lock);
-			HASH_ITER(hh, sdata->proxies, proxy, proxytmp) {
-				doc = yyjson_mut_pack("{si,si,sI,sb}",
-					   "id", proxy->id,
-					   "subproxies", proxy->subproxy_count,
-					   "clients", proxy->combined_clients,
-					   "alive", !proxy->dead);
-				s = yyjson_mut_write(doc, 0, NULL);
-				yyjson_mut_doc_free(doc);
-				ASPRINTF(&sp, "Proxies:%s", s);
-				dealloc(s);
-				add_msg_entry(&char_list, &sp);
-				HASH_ITER(sh, proxy->subproxies, subproxy, subtmp) {
-					doc = yyjson_mut_pack("{si,si,si,sI,sI,sf,sb}",
-						   "id", subproxy->id,
-						   "subid", subproxy->subid,
-						   "nonce2len", subproxy->nonce2len,
-						   "clients", subproxy->bound_clients,
-						   "maxclients", subproxy->max_clients,
-						   "diff", subproxy->diff,
-						   "alive", !subproxy->dead);
-					s = yyjson_mut_write(doc, 0, NULL);
-					yyjson_mut_doc_free(doc);
-					ASPRINTF(&sp, "Subproxies:%s", s);
-					dealloc(s);
-					add_msg_entry(&char_list, &sp);
-				}
-			}
-			mutex_unlock(&sdata->proxy_lock);
-			info_msg_entries(&char_list);
-		}
 
 		/* Update stats 32 times per minute to divide up userstats,
 		 * displaying status every minute. */
@@ -7889,12 +7699,10 @@ void *stratifier(void *arg)
 	sdata->verbose = true;
 
 	/* Wait for the generator to have something for us */
-	while (!fdcxpool.proxy && !fdcxpool.generator_ready)
-		cksleep_ms(10);
-	while (fdcxpool.remote && !fdcxpool.connector_ready)
+	while (!fdcxpool.generator_ready)
 		cksleep_ms(10);
 
-	if (!fdcxpool.proxy) {
+	{
 		if (!generator_checkaddr(fdcxpool.btcaddress, &fdcxpool.script, &fdcxpool.segwit)) {
 			LOGEMERG("Fatal: btcaddress invalid according to fdcxd");
 			goto out;
@@ -7930,8 +7738,7 @@ void *stratifier(void *arg)
 	/* Set the initial id to time as high bits so as to not send the same
 	 * id on restarts */
 	randomiser <<= 32;
-	if (!fdcxpool.proxy)
-		sdata->blockchange_id = sdata->workbase_id = randomiser;
+	sdata->blockchange_id = sdata->workbase_id = randomiser;
 
 	cklock_init(&sdata->instance_lock);
 	cksem_init(&sdata->update_sem);
@@ -7955,22 +7762,15 @@ void *stratifier(void *arg)
 
 	cklock_init(&sdata->txn_lock);
 	cklock_init(&sdata->workbase_lock);
-	if (!fdcxpool.proxy)
-		create_pthread(&pth_blockupdate, blockupdate, NULL);
-	else {
-		mutex_init(&sdata->proxy_lock);
-	}
+	create_pthread(&pth_blockupdate, blockupdate, NULL);
+	mutex_init(&sdata->proxy_lock);	/* still used by proxy_t stats until Stage 3b */
 
 	mutex_init(&sdata->stats_lock);
 	mutex_init(&sdata->uastats_lock);
-	if (!fdcxpool.passthrough || fdcxpool.node)
-		create_pthread(&pth_statsupdate, statsupdate, NULL);
+	create_pthread(&pth_statsupdate, statsupdate, NULL);
 
 	mutex_init(&sdata->share_lock);
-	if (!fdcxpool.proxy) {
-			create_pthread(&pth_zmqnotify, zmqnotify, NULL);
-
-	}
+	create_pthread(&pth_zmqnotify, zmqnotify, NULL);
 
 	fdcxpool.stratifier_ready = true;
 	LOGWARNING("%s stratifier ready", fdcxpool.name);
