@@ -211,26 +211,8 @@ struct fdcxpool_instance {
 	pthread_t pth_listener;
 	pthread_t pth_watchdog;
 
-	/* Are we running in trusted remote node mode */
-	bool remote;
-
-	/* Are we running in node proxy mode */
-	bool node;
-
-	/* Are we running in passthrough mode */
-	bool passthrough;
-
-	/* Are we a redirecting passthrough */
-	bool redirector;
-
-	/* Are we running as a proxy */
-	bool proxy;
-
 	/* Are we running in btcsolo mode */
 	bool btcsolo;
-
-	/* Are we running in userproxy mode */
-	bool userproxy;
 
 	/* Should we daemonise the fdcxpool process */
 	bool daemon;

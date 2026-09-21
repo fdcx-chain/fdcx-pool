@@ -81,7 +81,6 @@ struct genwork {
 	char *logdir;
 
 	fdcxpool_t *ckp;
-	bool proxy; /* This workbase is proxied work */
 
 	bool ipc; /* This workbase came from the mining IPC interface */
 	void *tmpl; /* mining_block_template* handle used to submit an IPC block */
