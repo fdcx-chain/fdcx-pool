@@ -1,0 +1,97 @@
+# fdcx-payout — PPLNS payout for fdcxpool
+
+`fdcxpool` finds blocks but pays the whole reward to the single config
+`fdcxaddress`. `fdcx-payout.py` distributes each matured reward to the miners
+who contributed, **Pay-Per-Last-N-Shares**. No database, no ckdb — one JSON
+state file, stdlib Python 3, talks to `fdcxd` over localhost JSON-RPC.
+
+## How it works
+
+| Stage | Source |
+| --- | --- |
+| Find pool-mined blocks | node **wallet** coinbase txs (`listtransactions`) |
+| Maturity / orphan drop | wallet confirmations (needs 100; negative = orphaned → pays nothing) |
+| Split the reward | last-**N**-shares window from the pool **sharelog** |
+| Pay | `sendmany` from the pool wallet |
+
+**Window:** `N = window_multiplier × network difficulty`, summed over accepted
+share `diff`. Walks sharelog height dirs newest-first until the window fills;
+each address's cut = its share-diff sum ÷ window total × spendable reward.
+
+**Payees need no registration** — the sharelog is the registry. Each miner's
+stratum username (the `tfdcx…` address; the pool already strips `.worker`) is
+the payee. Invalid usernames are validated out and the rest renormalised.
+
+**Balances carry forward** below `min_payout`; nothing is lost to rounding
+(largest-remainder split, integer satoshis).
+
+## Requirements
+
+The pool box's `fdcxd` must run a **loaded wallet that owns `fdcxaddress`**, so
+coinbase rewards land in it and `sendmany` can spend them. Keep it a hot wallet
+with a small balance; sweep the bulk to cold storage.
+
+```bash
+fdcx-cli -testnet createwallet <pool-wallet>
+fdcx-cli -testnet -rpcwallet=<pool-wallet> getnewaddress   # -> put in fdcx-testnet.conf fdcxaddress
+```
+
+RPC creds and the sharelog dir are read from the pool's own `fdcx-testnet.conf`
+(`pool_config`), so credentials live in one place. Enable share logging in that
+file: `"logdir"` set (default `logs`) makes the pool write per-block
+`*.sharelog` files the payout reads.
+
+## Config
+
+Copy `fdcx-payout.conf.example` → `fdcx-payout.conf` beside the pool config,
+fill the `REPLACE_WITH_*` values. Keys:
+
+| key | meaning |
+| --- | --- |
+| `pool_config` | path to `fdcx-testnet.conf` (RPC creds + sharelog dir) |
+| `wallet` | node wallet name holding `fdcxaddress` |
+| `state_file` | balances + block/payout state (JSON) |
+| `window_multiplier` | N = this × network difficulty (default 2.0) |
+| `min_payout` | FDCX; smaller balances carry forward (default 1.0) |
+| `operator_fee_percent` | pool fee, 0–100 (default 0) |
+| `operator_fee_address` | where the fee goes (required if fee > 0) |
+| `min_confirmations` | maturity gate (100) |
+| `dry_run` | compute + log, never `sendmany` |
+
+## Run
+
+```bash
+fdcx-payout.py --config <path>/fdcx-payout.conf            # one shot (cron/timer)
+fdcx-payout.py --config <path>/fdcx-payout.conf --loop     # daemon, --interval N
+fdcx-payout.py --config <path>/fdcx-payout.conf --dry-run  # preview payouts
+```
+
+Deploy as a systemd **timer** (one-shot every minute) — units + install steps
+are in the private `fdcx/BUILD-NOTES.md`.
+
+## Audit trail (answering "why didn't I get paid?")
+
+Three durable records, most authoritative first:
+
+1. **The blockchain** — every payout's `txid` is a `sendmany` whose outputs are
+   exactly which address got how much, permanent and public:
+   `fdcx-cli -rpcwallet=<wallet> gettransaction <txid>` or the explorer.
+2. **`state_file` → `payouts[]`** — each run records
+   `{time, txid, count, total_sats, amounts{address: satoshis}}` (rolling last
+   200). This is the local proof of who was paid what, and when, tied to the
+   txid. `blocks{}` shows each block `pending → distributed | orphaned` with its
+   payee count; `balances{}` shows amounts still owed but **below `min_payout`**
+   (carried forward, not lost).
+3. **journal** — `journalctl -u fdcx-payout.service` logs found/matured/orphaned
+   blocks, a per-recipient line for each payout, and the txid. (Enable
+   persistent journald, or rely on the state file, for long retention.)
+
+Common "no payment" reasons, all checkable: the miner's balance is still under
+`min_payout` (see `balances`); their block was **orphaned** (paid nothing by
+design); or they submitted no accepted shares inside the last-N window (check
+the pool sharelog — it has each share's `username`, `diff`, `result`).
+
+**IP addresses are not in the payout records** (payouts are per mining-address,
+and one address spans many workers/IPs — and logging user IPs is a privacy
+issue). If ever needed for abuse investigation, the pool's own sharelog already
+carries the client IP per share (`address` field).

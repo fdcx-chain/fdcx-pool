@@ -330,17 +330,6 @@ struct txntable {
  * or malicious template. */
 #define MAX_GBT_TXNS 65535
 
-#define ID_AUTH 0
-#define ID_WORKINFO 1
-#define ID_AGEWORKINFO 2
-#define ID_SHARES 3
-#define ID_SHAREERR 4
-#define ID_POOLSTATS 5
-#define ID_WORKERSTATS 6
-#define ID_BLOCK 7
-#define ID_ADDRAUTH 8
-#define ID_HEARTBEAT 9
-
 struct stratifier_data {
 	fdcxpool_t *ckp;
 

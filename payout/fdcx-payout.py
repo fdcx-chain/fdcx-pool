@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""fdcx-payout — PPLNS payout layer for fdcxpool.
+
+fdcxpool validates shares and finds blocks but pays every reward to the single
+config `fdcxaddress`. This script distributes those rewards to the miners who
+actually contributed, Pay-Per-Last-N-Shares:
+
+  1. Find blocks the pool mined      -> node wallet coinbase transactions
+  2. Wait for maturity (100 confs)   -> orphaned blocks pay nothing
+  3. Split the matured reward        -> last-N-shares window from the sharelog
+  4. Pay out                         -> sendmany from the pool wallet
+
+No database server, no ckdb. State is one JSON file. Talks to fdcxd over
+localhost JSON-RPC (the same rpcuser/rpcpassword the pool uses) and reads the
+pool's own sharelog. Stdlib only; runs under python3 on the pool box.
+
+Usage:
+  fdcx-payout.py --config <path>/fdcx-payout.conf          # one shot
+  fdcx-payout.py --config <path>/fdcx-payout.conf --loop   # daemon
+  fdcx-payout.py --config <path>/fdcx-payout.conf --dry-run  # no sendmany
+"""
+
+import argparse
+import base64
+import glob
+import json
+import os
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+COIN = 100_000_000          # satoshis per FDCX (COIN in src/consensus/amount.h)
+MATURITY = 100              # COINBASE_MATURITY (src/consensus/consensus.h)
+PAYOUT_HISTORY_KEEP = 200   # rolling cap on the payouts[] log in the state file
+
+
+# --------------------------------------------------------------------------- #
+# config
+# --------------------------------------------------------------------------- #
+
+def load_json_lenient(path):
+    """Parse a JSON file that may carry trailing notes after the top-level
+    object (fdcxpool's own .conf files do this)."""
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        depth = 0
+        for i, ch in enumerate(text):
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return json.loads(text[: i + 1])
+        raise
+
+
+class Config:
+    """Payout config, with RPC creds + sharelog dir pulled from the pool's
+    own fdcx-testnet.conf so credentials live in exactly one place."""
+
+    def __init__(self, path):
+        cfg = load_json_lenient(path)
+        pool_cfg_path = cfg["pool_config"]
+        pool = load_json_lenient(pool_cfg_path)
+        node = pool["fdcxd"][0]
+
+        self.rpc_url = "http://" + node["url"]        # e.g. 127.0.0.1:13328
+        self.rpc_user = node["auth"]
+        self.rpc_pass = node["pass"]
+        self.wallet = cfg["wallet"]                   # node wallet holding fdcxaddress
+
+        # sharelog base: pool "logdir" is relative to the pool config's dir
+        logdir = pool.get("logdir", "logs")
+        if not os.path.isabs(logdir):
+            logdir = os.path.join(os.path.dirname(os.path.abspath(pool_cfg_path)), logdir)
+        self.sharelog_dir = logdir
+
+        self.state_file = cfg["state_file"]
+        self.window_multiplier = float(cfg.get("window_multiplier", 2.0))
+        self.min_payout = int(round(float(cfg.get("min_payout", 1.0)) * COIN))
+        self.fee_percent = float(cfg.get("operator_fee_percent", 0.0))
+        self.fee_address = cfg.get("operator_fee_address", "").strip()
+        self.min_conf = int(cfg.get("min_confirmations", MATURITY))
+        self.dry_run = bool(cfg.get("dry_run", False))
+
+        if self.fee_percent < 0 or self.fee_percent >= 100:
+            raise ValueError("operator_fee_percent must be in [0, 100)")
+        if self.fee_percent > 0 and not self.fee_address:
+            raise ValueError("operator_fee_percent > 0 requires operator_fee_address")
+
+
+# --------------------------------------------------------------------------- #
+# JSON-RPC
+# --------------------------------------------------------------------------- #
+
+class RPC:
+    def __init__(self, cfg):
+        self.base = cfg.rpc_url
+        self.wallet = cfg.wallet
+        token = base64.b64encode(f"{cfg.rpc_user}:{cfg.rpc_pass}".encode()).decode()
+        self.auth = "Basic " + token
+        self._id = 0
+
+    def call(self, method, params=None, wallet=False):
+        self._id += 1
+        url = self.base + (f"/wallet/{self.wallet}" if wallet else "")
+        body = json.dumps({"jsonrpc": "1.0", "id": self._id,
+                           "method": method, "params": params or []}).encode()
+        req = urllib.request.Request(url, data=body, headers={
+            "Authorization": self.auth, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                out = json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")
+            try:
+                detail = json.loads(detail)["error"]["message"]
+            except Exception:
+                pass
+            raise RuntimeError(f"RPC {method} failed: {detail}") from e
+        if out.get("error"):
+            raise RuntimeError(f"RPC {method} error: {out['error']}")
+        return out["result"]
+
+
+# --------------------------------------------------------------------------- #
+# state
+# --------------------------------------------------------------------------- #
+
+def load_state(path):
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {
+        "blocks": {},      # blockhash -> {height, reward_sats, status, ...}
+        "balances": {},    # address   -> owed satoshis (below-threshold carry)
+        "payouts": [],     # rolling log of sendmany results
+    }
+
+
+def save_state(path, state):
+    """Atomic write so a crash mid-write never corrupts balances."""
+    state["payouts"] = state["payouts"][-PAYOUT_HISTORY_KEEP:]
+    d = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".payout-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=1, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+# --------------------------------------------------------------------------- #
+# sharelog -> PPLNS window
+# --------------------------------------------------------------------------- #
+
+def read_accepted_shares(height_dir):
+    """Yield (createdate_sec, username, diff) for accepted shares under one
+    block-height directory. Each *.sharelog is one JSON object per line."""
+    for fname in glob.glob(os.path.join(height_dir, "*.sharelog")):
+        try:
+            with open(fname, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not rec.get("result"):          # accepted shares only
+                        continue
+                    user = rec.get("username")
+                    diff = rec.get("diff")
+                    if not user or not diff or diff <= 0:
+                        continue
+                    cd = rec.get("createdate", "0")     # "sec,nsec"
+                    try:
+                        sec = float(cd.split(",")[0])
+                    except (ValueError, AttributeError):
+                        sec = 0.0
+                    yield (sec, user, float(diff))
+        except OSError:
+            continue
+
+
+def pplns_window(sharelog_dir, block_height, target_diff):
+    """Walk sharelog height dirs down from block_height, newest shares first,
+    accumulating share difficulty until the window sum reaches target_diff.
+    Returns {address: accumulated_diff}, total_diff."""
+    shares = []
+    height = block_height
+    # keep descending until the window is full or we run out of history; the
+    # `- MATURITY` floor stops a runaway walk if the window can't be filled.
+    floor = max(0, block_height - 10000)
+    while height >= floor:
+        d = os.path.join(sharelog_dir, "%08x" % height)
+        if os.path.isdir(d):
+            shares.extend(read_accepted_shares(d))
+        height -= 1
+        # cheap early-out: enough raw shares gathered to very likely cover N
+        if sum(s[2] for s in shares) >= target_diff and height < block_height - 1:
+            break
+
+    shares.sort(key=lambda s: s[0], reverse=True)      # newest first
+    per_addr = {}
+    total = 0.0
+    for _sec, user, diff in shares:
+        per_addr[user] = per_addr.get(user, 0.0) + diff
+        total += diff
+        if total >= target_diff:
+            break
+    return per_addr, total
+
+
+def distribute(reward_sats, fee_percent, per_addr, total_diff):
+    """Split reward across addresses by share weight, integer satoshis,
+    largest-remainder rounding so the parts sum exactly to the spendable
+    reward. Returns (credits{addr:sats}, fee_sats)."""
+    fee_sats = int(reward_sats * fee_percent / 100.0)
+    spendable = reward_sats - fee_sats
+    if total_diff <= 0 or not per_addr:
+        return {}, 0                                   # nobody to pay -> no split
+
+    exact = {a: spendable * (d / total_diff) for a, d in per_addr.items()}
+    floors = {a: int(v) for a, v in exact.items()}
+    remainder = spendable - sum(floors.values())
+    # hand the leftover satoshis to the largest fractional parts
+    order = sorted(exact, key=lambda a: exact[a] - floors[a], reverse=True)
+    for a in order[:remainder]:
+        floors[a] += 1
+    credits = {a: s for a, s in floors.items() if s > 0}
+    return credits, fee_sats
+
+
+# --------------------------------------------------------------------------- #
+# pipeline
+# --------------------------------------------------------------------------- #
+
+def sats_to_str(sats):
+    return f"{sats // COIN}.{sats % COIN:08d}"
+
+
+def log(msg):
+    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}", flush=True)
+
+
+def discover_blocks(rpc, state):
+    """Record every coinbase reward the pool wallet has mined. Confirmations
+    and orphan status are refreshed on each run from the wallet itself."""
+    txs = rpc.call("listtransactions", ["*", 1000, 0, True], wallet=True)
+    for tx in txs:
+        if tx.get("category") not in ("immature", "generate", "orphan"):
+            continue
+        if not tx.get("generated"):
+            continue
+        bh = tx.get("blockhash")
+        if not bh:
+            continue
+        blk = state["blocks"].get(bh)
+        height = tx.get("blockheight")
+        if height is None:
+            height = rpc.call("getblock", [bh])["height"]
+        reward_sats = int(round(tx["amount"] * COIN))
+        if blk is None:
+            state["blocks"][bh] = {
+                "height": height,
+                "reward_sats": reward_sats,
+                "blocktime": tx.get("blocktime", 0),
+                "status": "pending",          # pending -> distributed | orphaned
+            }
+            log(f"found block {height} reward {sats_to_str(reward_sats)} "
+                f"({tx.get('confirmations', 0)} conf)")
+
+
+def mature_blocks(rpc, cfg, state):
+    """For each pending block, orphan-drop or (at maturity) run PPLNS."""
+    for bh, blk in state["blocks"].items():
+        if blk["status"] != "pending":
+            continue
+        # confirmations from the wallet tx (authoritative for orphans)
+        conf = _confirmations(rpc, bh)
+        if conf is None or conf < 0:
+            blk["status"] = "orphaned"
+            log(f"block {blk['height']} orphaned -> paying nothing")
+            continue
+        if conf < cfg.min_conf:
+            continue
+
+        difficulty = rpc.call("getblock", [bh])["difficulty"]
+        target = difficulty * cfg.window_multiplier
+        per_addr, total = pplns_window(cfg.sharelog_dir, blk["height"], target)
+
+        # keep only payable (valid) addresses, then renormalise over them
+        valid = {}
+        for addr, d in per_addr.items():
+            try:
+                if rpc.call("validateaddress", [addr]).get("isvalid"):
+                    valid[addr] = d
+            except Exception:
+                pass
+        vtotal = sum(valid.values())
+        credits, fee_sats = distribute(blk["reward_sats"], cfg.fee_percent, valid, vtotal)
+
+        for addr, sats in credits.items():
+            state["balances"][addr] = state["balances"].get(addr, 0) + sats
+        if fee_sats > 0 and cfg.fee_address:
+            state["balances"][cfg.fee_address] = \
+                state["balances"].get(cfg.fee_address, 0) + fee_sats
+
+        blk["status"] = "distributed"
+        blk["window_total_diff"] = total
+        blk["payees"] = len(credits)
+        log(f"block {blk['height']} matured: split {sats_to_str(blk['reward_sats'])} "
+            f"across {len(credits)} miners (window diff {total:.0f}/{target:.0f}, "
+            f"fee {sats_to_str(fee_sats)})")
+
+
+def _confirmations(rpc, blockhash):
+    """Confirmations for a mined block; negative/None => not in main chain."""
+    try:
+        tx = rpc.call("gettransaction", [_coinbase_txid(rpc, blockhash)], wallet=True)
+        return tx.get("confirmations")
+    except Exception:
+        # fall back to the block header (block not in a loaded wallet)
+        try:
+            return rpc.call("getblock", [blockhash])["confirmations"]
+        except Exception:
+            return None
+
+
+def _coinbase_txid(rpc, blockhash):
+    return rpc.call("getblock", [blockhash])["tx"][0]
+
+
+def do_payouts(rpc, cfg, state):
+    """sendmany everyone whose owed balance has reached the threshold."""
+    due = {a: s for a, s in state["balances"].items() if s >= cfg.min_payout}
+    if not due:
+        return
+    amounts = {a: sats_to_str(s) for a, s in due.items()}
+    total = sum(due.values())
+    log(f"paying {len(due)} miners, total {sats_to_str(total)}"
+        + (" [dry-run]" if cfg.dry_run else ""))
+    for a, s in due.items():                            # per-recipient audit line
+        log(f"  {a}  {sats_to_str(s)}")
+    if cfg.dry_run:
+        return
+    txid = rpc.call("sendmany", ["", amounts, cfg.min_conf, "fdcx-payout PPLNS"], wallet=True)
+    for a in due:
+        state["balances"][a] -= due[a]                 # paid in full; remainder is 0
+    state["payouts"].append({
+        "time": int(time.time()),
+        "txid": txid,
+        "count": len(due),
+        "total_sats": total,
+        "amounts": {a: due[a] for a in due},           # per-address breakdown (satoshis)
+    })
+    log(f"sent: {txid}")
+
+
+def run_once(cfg):
+    rpc = RPC(cfg)
+    state = load_state(cfg.state_file)
+    discover_blocks(rpc, state)
+    mature_blocks(rpc, cfg, state)
+    do_payouts(rpc, cfg, state)
+    save_state(cfg.state_file, state)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="PPLNS payout for fdcxpool")
+    ap.add_argument("--config", required=True, help="path to fdcx-payout.conf")
+    ap.add_argument("--loop", action="store_true", help="run continuously")
+    ap.add_argument("--interval", type=int, default=60, help="--loop seconds between runs")
+    ap.add_argument("--dry-run", action="store_true", help="compute but never sendmany")
+    args = ap.parse_args()
+
+    cfg = Config(args.config)
+    if args.dry_run:
+        cfg.dry_run = True
+
+    if not args.loop:
+        run_once(cfg)
+        return
+
+    log("fdcx-payout loop started")
+    while True:
+        try:
+            run_once(cfg)
+        except Exception as e:                         # keep the daemon alive
+            log(f"ERROR: {e}")
+        time.sleep(args.interval)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
