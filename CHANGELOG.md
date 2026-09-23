@@ -7,8 +7,9 @@ records only what the FDCX fork adds, changes, and removes.
 ## [Unreleased]
 
 Pre-release. FDCX is a Bitcoin-fork PoW coin, so ckpool's block/coinbase/merkle/stratum/GBT
-machinery already fits — the only consensus change is the PoW hash. Everything else here is
-rebrand, build wiring, and trimming ckpool down to a lean, single-purpose pool.
+machinery already fits — the only consensus change is the PoW hash. Most of what follows is
+rebrand, build wiring, and trimming ckpool down to a lean, single-purpose pool; the one net-new
+piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon was never ported).
 
 ### Changed
 - **PoW hash: double-SHA256 → FDCXHash.** The block-header/share hash now uses FDCXHash (the
@@ -33,6 +34,18 @@ rebrand, build wiring, and trimming ckpool down to a lean, single-purpose pool.
 - **`NOTICE.md`** (based-on-ckpool provenance + FDCX modifications) and **`SECURITY.md`**.
 - **`fdcxpool.service`** sample systemd unit (dedicated `fdcxpool` user + home dir; nothing in
   `/etc`), replacing the removed Bitcoin-Core-specific installer scripts.
+- **PPLNS payout layer** — `payout/fdcx-payout.py` (stdlib Python 3, no ckdb/Postgres),
+  `payout/fdcx-payout.conf.example`, `payout/README.md`. ckpool's `ckdb` accounting daemon was
+  never ported, so pool mode paid every block reward to the single config `fdcxaddress` and
+  miners got nothing; this script distributes matured rewards **Pay-Per-Last-N-Shares**. It reads
+  found blocks (reward, confirmations, orphan detection) from the node **wallet**, splits each
+  reward over the last-**N**-shares window read from the pool **sharelog** (`N = window_multiplier
+  × network diff`; weight = accepted-share `diff`; payee = the sharelog `username`, i.e. the
+  miner's address), and pays via `sendmany` once the coinbase reaches **100 confirmations**
+  (orphans pay nothing). Integer-satoshi largest-remainder split (sums exact), min-payout
+  carry-forward, configurable operator fee, one-file atomic JSON state, and per-payout audit
+  records (`payouts[].amounts`). RPC creds + sharelog dir are reused from the pool's own
+  `fdcx-testnet.conf`. Driven by a 1-minute systemd timer (`fdcx-payout.service`/`.timer`).
 
 ### Removed
 - **Stratum V2** — all `sv2_*` sources, the vendored `src/secp256k1` and libsodium deps, and
@@ -48,6 +61,10 @@ rebrand, build wiring, and trimming ckpool down to a lean, single-purpose pool.
   or multi-node setups can run upstream ckpool or their own pool.)
 - **Installer scripts** (`install-ckpool-solo.sh` / `install-ckproxy.sh`) — Bitcoin-Core
   specific; superseded by CMake build + the systemd unit.
+- **Dead ckdb message-type enum** (`ID_AUTH`…`ID_HEARTBEAT` in `stratifier.c`) — leftover defines
+  from ckpool's ckdb socket protocol, which was never ported. The pool writes accounting events to
+  the on-disk `.sharelog` instead (consumed by the PPLNS payout script); nothing referenced the
+  enum.
 - **Stale upstream docs** describing removed features (`README-CKPOOL*.md`, `README-CKPROXY.md`,
   `README-SOLOMINING.md`); consolidated into `README.md` + `COMPILE.md`. `COPYING`, `AUTHORS`,
   and the upstream `ChangeLog` are kept as provenance.
