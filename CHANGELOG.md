@@ -34,6 +34,9 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
 - **`NOTICE.md`** (based-on-ckpool provenance + FDCX modifications) and **`SECURITY.md`**.
 - **`fdcxpool.service`** sample systemd unit (dedicated `fdcxpool` user + home dir; nothing in
   `/etc`), replacing the removed Bitcoin-Core-specific installer scripts.
+- **`logshares` now reads from the config file** (`"logshares" : true`), not just the `-L` CLI flag
+  — it was CLI-only, so setting it in the conf did nothing; the template now ships it `true` (PPLNS
+  requires the sharelogs it produces).
 - **Live earnings estimate pushed to miners** (opt-in config `"sendestimate"`, default off). The
   `statsupdate` loop sends each authorised address-user a Stratum `client.show_message` — "You:
   <hashrate> (~N% of pool) | est ~X FDCX per block found" — computed as `(user dsps60 / pool dsps60)

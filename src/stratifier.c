@@ -5360,7 +5360,7 @@ static void *statsupdate(void __maybe_unused *arg)
 				if (frac > 1.0)
 					frac = 1.0;
 				snprintf(emsg, sizeof(emsg),
-					 "You: %s (~%.1f%% of pool) | est ~%.4f FDCX per block found | paid to your wallet after 100 confs",
+					 "you: %s (~%.1f%% of pool) | est ~%.4f FDCX per block found | paid after 100 confs",
 					 suffix60, frac * 100.0, (double)est_reward * frac / 1e8);
 				ck_rlock(&sdata->instance_lock);
 				DL_FOREACH2(user->clients, eclient, user_next)
