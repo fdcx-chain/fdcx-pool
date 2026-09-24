@@ -7,5 +7,6 @@
   "operator_fee_percent": 0.0,
   "operator_fee_address": "",
   "min_confirmations": 100,
+  "sharelog_keep_blocks": 500,
   "dry_run": false
 }

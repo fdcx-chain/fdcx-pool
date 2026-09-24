@@ -33,7 +33,8 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   identically to the node.
 - **`NOTICE.md`** (based-on-ckpool provenance + FDCX modifications) and **`SECURITY.md`**.
 - **`fdcxpool.service`** sample systemd unit (dedicated `fdcxpool` user + home dir; nothing in
-  `/etc`), replacing the removed Bitcoin-Core-specific installer scripts.
+  `/etc`; runtime sockets + `main.pid` under `/home/fdcxpool/run` via `-s`, off the ckpool `/tmp`
+  default), replacing the removed Bitcoin-Core-specific installer scripts.
 - **`logshares` now reads from the config file** (`"logshares" : true`), not just the `-L` CLI flag
   — it was CLI-only, so setting it in the conf did nothing; the template now ships it `true` (PPLNS
   requires the sharelogs it produces).
@@ -51,10 +52,12 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   reward over the last-**N**-shares window read from the pool **sharelog** (`N = window_multiplier
   × network diff`; weight = accepted-share `diff`; payee = the sharelog `username`, i.e. the
   miner's address), and pays via `sendmany` once the coinbase reaches **100 confirmations**
-  (orphans pay nothing). Integer-satoshi largest-remainder split (sums exact), min-payout
+  (`min_confirmations`, clamped to the 100 `COINBASE_MATURITY` floor; orphans pay nothing). Integer-satoshi largest-remainder split (sums exact), min-payout
   carry-forward, configurable operator fee, one-file atomic JSON state, and per-payout audit
   records (`payouts[].amounts`). RPC creds + sharelog dir are reused from the pool's own
-  `fdcx-testnet.conf`. Driven by a 1-minute systemd timer (`fdcx-payout.service`/`.timer`).
+  `fdcx-testnet.conf`. Driven by a 1-minute systemd timer (`fdcx-payout.service`/`.timer`). Also
+  prunes old per-block sharelog dirs (`sharelog_keep_blocks`, status-gated so nothing still owed
+  loses its input) — the pool never prunes them, so the payout is the only safe cleaner.
 
 ### Removed
 - **Stratum V2** — all `sv2_*` sources, the vendored `src/secp256k1` and libsodium deps, and

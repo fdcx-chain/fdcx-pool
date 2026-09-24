@@ -25,6 +25,7 @@ import base64
 import glob
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -85,8 +86,14 @@ class Config:
         self.min_payout = int(round(float(cfg.get("min_payout", 1.0)) * COIN))
         self.fee_percent = float(cfg.get("operator_fee_percent", 0.0))
         self.fee_address = cfg.get("operator_fee_address", "").strip()
-        self.min_conf = int(cfg.get("min_confirmations", MATURITY))
+        # Never below COINBASE_MATURITY: a coinbase is unspendable before 100 confs, so a lower
+        # value can't pay anyway — clamp up to the floor.
+        self.min_conf = max(int(cfg.get("min_confirmations", MATURITY)), MATURITY)
         self.dry_run = bool(cfg.get("dry_run", False))
+        # Delete per-block sharelog dirs older than this many blocks below the oldest block
+        # still needed (the pool never prunes them; they grow ~1 dir/block forever). 0 = keep all.
+        # Must comfortably exceed maturity + the PPLNS window's block span; 500 is very safe.
+        self.sharelog_keep_blocks = int(cfg.get("sharelog_keep_blocks", 500))
 
         if self.fee_percent < 0 or self.fee_percent >= 100:
             raise ValueError("operator_fee_percent must be in [0, 100)")
@@ -368,12 +375,56 @@ def do_payouts(rpc, cfg, state):
     log(f"sent: {txid}")
 
 
+def prune_sharelogs(rpc, cfg, state):
+    """Delete per-block sharelog dirs (<logdir>/<height8hex>/) no longer needed. The pool never
+    prunes them (~1 dir/block, unbounded). Keep `sharelog_keep_blocks` of history below the oldest
+    block still in play — the oldest PENDING block, or the tip if none — which is comfortably more
+    than maturity + the PPLNS window's block span, so nothing still owed can lose its input. Only
+    the payout deletes these (never logrotate): it alone knows which blocks are done."""
+    if cfg.sharelog_keep_blocks <= 0:
+        return
+    try:
+        tip = rpc.call("getblockcount")
+    except Exception as e:                              # no tip -> skip, try next run
+        log(f"prune: skipped ({e})")
+        return
+    anchor = tip
+    for blk in state["blocks"].values():
+        if blk.get("status") == "pending":
+            anchor = min(anchor, blk["height"])
+    keep_below = anchor - cfg.sharelog_keep_blocks
+    if keep_below <= 0:
+        return
+    removed = 0
+    try:
+        names = os.listdir(cfg.sharelog_dir)
+    except OSError:
+        return
+    for name in names:                                  # height dirs are 8 hex chars; skip logs/users/pool/*.log
+        if len(name) != 8:
+            continue
+        try:
+            h = int(name, 16)
+        except ValueError:
+            continue
+        p = os.path.join(cfg.sharelog_dir, name)
+        if h < keep_below and os.path.isdir(p):
+            try:
+                shutil.rmtree(p)
+                removed += 1
+            except OSError:
+                pass
+    if removed:
+        log(f"pruned {removed} sharelog dirs below height {keep_below}")
+
+
 def run_once(cfg):
     rpc = RPC(cfg)
     state = load_state(cfg.state_file)
     discover_blocks(rpc, state)
     mature_blocks(rpc, cfg, state)
     do_payouts(rpc, cfg, state)
+    prune_sharelogs(rpc, cfg, state)
     save_state(cfg.state_file, state)
 
 
