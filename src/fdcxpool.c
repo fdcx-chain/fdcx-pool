@@ -1485,6 +1485,8 @@ static void parse_config(void)
 	yyjson_obj_get_int64(&fdcxpool.maxsendqueue, json_conf, "maxsendqueue");
 	yyjson_obj_get_int(&fdcxpool.maxusers, json_conf, "maxusers");
 	yyjson_obj_get_bool(&fdcxpool.reconnect, json_conf, "reconnect");
+	yyjson_obj_get_bool(&fdcxpool.logshares, json_conf, "logshares");
+	yyjson_obj_get_bool(&fdcxpool.sendestimate, json_conf, "sendestimate");
 	yyjson_obj_get_double(&fdcxpool.donation, json_conf, "donation");
 	/* Avoid dust-sized donations */
 	if (fdcxpool.donation < 0.1)
@@ -1621,6 +1623,7 @@ static void report_config(void)
 	printf("socket_dir = %s\n", fdcxpool.socket_dir);
 	printf("loglevel = %d\n", fdcxpool.loglevel);
 	printf("logshares = %d\n", fdcxpool.logshares);
+	printf("sendestimate = %d\n", fdcxpool.sendestimate);
 	printf("zmqblock = %s\n", fdcxpool.zmqblock);
 
 	printf("fdcxds = %d\n", fdcxpool.btcds);

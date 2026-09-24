@@ -143,6 +143,9 @@ struct fdcxpool_instance {
 	bool killold;
 	/* Whether to log shares or not */
 	bool logshares;
+	/* Whether to push a live per-miner earnings estimate to miners via
+	 * client.show_message (config key "sendestimate") */
+	bool sendestimate;
 	/* Logging level */
 	int loglevel;
 	/* Main process name */

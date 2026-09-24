@@ -34,6 +34,12 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
 - **`NOTICE.md`** (based-on-ckpool provenance + FDCX modifications) and **`SECURITY.md`**.
 - **`fdcxpool.service`** sample systemd unit (dedicated `fdcxpool` user + home dir; nothing in
   `/etc`), replacing the removed Bitcoin-Core-specific installer scripts.
+- **Live earnings estimate pushed to miners** (opt-in config `"sendestimate"`, default off). The
+  `statsupdate` loop sends each authorised address-user a Stratum `client.show_message` — "You:
+  <hashrate> (~N% of pool) | est ~X FDCX per block found" — computed as `(user dsps60 / pool dsps60)
+  × coinbasevalue`. Also whitelisted the `fdcxminer` user-agent for `client->messages` (previously
+  only `gminer`), so our miner receives this *and* the existing block-solve broadcasts. (Displayed by
+  `fdcxminer`'s new `client.show_message` handler.)
 - **PPLNS payout layer** — `payout/fdcx-payout.py` (stdlib Python 3, no ckdb/Postgres),
   `payout/fdcx-payout.conf.example`, `payout/README.md`. ckpool's `ckdb` accounting daemon was
   never ported, so pool mode paid every block reward to the single config `fdcxaddress` and

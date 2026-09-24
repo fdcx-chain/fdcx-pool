@@ -2975,8 +2975,10 @@ static yyjson_mut_doc *parse_subscribe(stratum_instance_t *client, const int64_t
 	} else
 		client->useragent = ckzalloc(1);
 
-	/* Whitelist cgminer based clients to receive stratum messages */
-	if (strcasestr(client->useragent, "gminer"))
+	/* Whitelist clients that display stratum messages: cgminer-family (…gminer)
+	 * and our own fdcxminer (needed for block-solve broadcasts + the live
+	 * earnings estimate to reach it). */
+	if (strcasestr(client->useragent, "gminer") || strcasestr(client->useragent, "fdcx"))
 		client->messages = true;
 
 	client->sdata = sdata;
@@ -5296,6 +5298,18 @@ static void *statsupdate(void __maybe_unused *arg)
 			ck_wunlock(&sdata->instance_lock);
 		}
 
+		/* For the optional per-miner earnings estimate: snapshot the current
+		 * block reward + pool hashrate once (avoids taking workbase_lock inside
+		 * the per-user loop). */
+		int64_t est_reward = 0;
+		double est_pool_dsps = stats->dsps60;
+		if (fdcxpool.sendestimate) {
+			ck_rlock(&sdata->workbase_lock);
+			if (sdata->current_workbase)
+				est_reward = sdata->current_workbase->coinbasevalue;
+			ck_runlock(&sdata->workbase_lock);
+		}
+
 		user = NULL;
 
 		while ((user = next_user(sdata, user)) != NULL) {
@@ -5332,6 +5346,27 @@ static void *statsupdate(void __maybe_unused *arg)
 
 			ghs = user->dsps10080 * nonces;
 			suffix_string(ghs, suffix10080, 16, 0);
+
+			/* Live earnings estimate → each of this address-user's clients as a
+			 * client.show_message the miner prints. Opt-in via config
+			 * "sendestimate". It's an estimate: (your share of pool hashrate) ×
+			 * block reward — the block may not be found, or may orphan. */
+			if (fdcxpool.sendestimate && est_reward > 0 && est_pool_dsps > 0 &&
+			    user->btcaddress && user->clients) {
+				double frac = user->dsps60 / est_pool_dsps;
+				stratum_instance_t *eclient;
+				char emsg[256];
+
+				if (frac > 1.0)
+					frac = 1.0;
+				snprintf(emsg, sizeof(emsg),
+					 "You: %s (~%.1f%% of pool) | est ~%.4f FDCX per block found | paid to your wallet after 100 confs",
+					 suffix60, frac * 100.0, (double)est_reward * frac / 1e8);
+				ck_rlock(&sdata->instance_lock);
+				DL_FOREACH2(user->clients, eclient, user_next)
+					stratum_send_message(sdata, eclient, emsg);
+				ck_runlock(&sdata->instance_lock);
+			}
 
 			doc = yyjson_mut_pack("{ss,ss,ss,ss,ss,sI,si,sI,sf,sI,sI}",
 				"hashrate1m", suffix1,
