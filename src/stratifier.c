@@ -5354,14 +5354,20 @@ static void *statsupdate(void __maybe_unused *arg)
 			if (fdcxpool.sendestimate && est_reward > 0 && est_pool_dsps > 0 &&
 			    user->btcaddress && user->clients) {
 				double frac = user->dsps60 / est_pool_dsps;
+				double hr = user->dsps60 * nonces;   /* 1h-avg hashrate, H/s */
+				const char *hu = "";
 				stratum_instance_t *eclient;
 				char emsg[256];
 
 				if (frac > 1.0)
 					frac = 1.0;
+				if (hr >= 1e12) { hr /= 1e12; hu = "T"; }
+				else if (hr >= 1e9) { hr /= 1e9; hu = "G"; }
+				else if (hr >= 1e6) { hr /= 1e6; hu = "M"; }
+				else if (hr >= 1e3) { hr /= 1e3; hu = "K"; }
 				snprintf(emsg, sizeof(emsg),
-					 "you: %s (~%.1f%% of pool) | est ~%.4f FDCX per block found | paid after 100 confs",
-					 suffix60, frac * 100.0, (double)est_reward * frac / 1e8);
+					 "you: %.2f %sh (~%.1f%% of pool) | est ~%.4f FDCX/block | paid after 100 confs",
+					 hr, hu, frac * 100.0, (double)est_reward * frac / 1e8);
 				ck_rlock(&sdata->instance_lock);
 				DL_FOREACH2(user->clients, eclient, user_next)
 					stratum_send_message(sdata, eclient, emsg);

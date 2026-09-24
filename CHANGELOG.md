@@ -38,8 +38,8 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   — it was CLI-only, so setting it in the conf did nothing; the template now ships it `true` (PPLNS
   requires the sharelogs it produces).
 - **Live earnings estimate pushed to miners** (opt-in config `"sendestimate"`, default off). The
-  `statsupdate` loop sends each authorised address-user a Stratum `client.show_message` — "You:
-  <hashrate> (~N% of pool) | est ~X FDCX per block found" — computed as `(user dsps60 / pool dsps60)
+  `statsupdate` loop sends each authorised address-user a Stratum `client.show_message` — "you:
+  <hashrate> (~N% of pool) | est ~X FDCX/block | paid after 100 confs" — computed as `(user dsps60 / pool dsps60)
   × coinbasevalue`. Also whitelisted the `fdcxminer` user-agent for `client->messages` (previously
   only `gminer`), so our miner receives this *and* the existing block-solve broadcasts. (Displayed by
   `fdcxminer`'s new `client.show_message` handler.)
