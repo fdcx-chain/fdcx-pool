@@ -14,7 +14,7 @@ block-notify), serves miners over **Stratum V1**, and hashes shares with **FDCXH
 ## Dependencies (Debian/Ubuntu)
 
 ```bash
-sudo apt install build-essential cmake pkg-config libzmq3-dev
+sudo apt install build-essential cmake libzmq3-dev
 ```
 
 - **cmake** — the build system; it also builds `src/fdcx-hash` (FDCXHash, the PoW) as a static
