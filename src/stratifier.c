@@ -5700,7 +5700,9 @@ void *throbber(void __maybe_unused *arg)
 		char stamp[128], hashrate[16], ch;
 
 		sleep(1);
-		if (fdcxpool.quiet)
+		/* The live status line rewrites itself with \r and never ends in a newline: only for a
+		 * terminal. Under systemd stdout is the journal, which would collect it as 48K blobs. */
+		if (fdcxpool.quiet || !isatty(fileno(stdout)))
 			continue;
 		sdiff = sdata->stats.accounted_diff_shares;
 		stats = &sdata->stats;

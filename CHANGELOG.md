@@ -26,6 +26,9 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
 - **Coinbase height is BIP34-encoded on every network** (`OP_1`…`OP_16` for heights 1-16), not
   only on regtest: FDCX activates BIP34 from block 1, so the generic number encoding would make
   blocks 1-16 invalid (`bad-cb-height`).
+- **Live status line only on a terminal:** the once-a-second `H/s … SPS … users` line (rewritten
+  with `\r`, no newline) is skipped when stdout is not a tty, so under systemd the journal no
+  longer fills with 48K "blob data" entries. `-q` still turns it off on a terminal too.
 - **Build system: autotools → CMake**, out-of-tree under `build/`, matching the node and miner
   (`cmake -B build && cmake --build build`). `config.h` is generated from `config.h.in` and
   probes only the feature headers the sources actually test.
