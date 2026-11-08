@@ -489,11 +489,9 @@ static void generate_coinbase(workbase_t *wb)
 
 	ofs++; // Script length is filled in at the end @wb->coinb1bin[41];
 
-	/* Put block height at start of template */
-	if (unlikely(fdcxpool.regtest))
-		len = ser_bip34_height(wb->coinb1bin + ofs, wb->height);
-	else
-		len = ser_number(wb->coinb1bin + ofs, wb->height);
+	/* Put block height at start of template, BIP34-encoded (OP_1..OP_16 for heights 1-16): BIP34 is
+	 * active from block 1 on every FDCX network */
+	len = ser_bip34_height(wb->coinb1bin + ofs, wb->height);
 	ofs += len;
 
 	/* Followed by flag. gen_gbtbase() bounds these but clamp again here

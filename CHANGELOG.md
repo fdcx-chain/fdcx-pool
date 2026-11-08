@@ -23,6 +23,9 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   (`bitcoind`→`fdcxd`, `Bitcoin address`→`FDCX address`). The internal `ck*` utility API
   (`ckalloc`/`ckmsgq`/`cksem`/`cklock`/…) is kept as-is — it is just libfdcxpool's plumbing.
 - **On-chain coinbase tag:** the coinbase scriptSig marker `ckpool` → `fdcxpool`.
+- **Coinbase height is BIP34-encoded on every network** (`OP_1`…`OP_16` for heights 1-16), not
+  only on regtest: FDCX activates BIP34 from block 1, so the generic number encoding would make
+  blocks 1-16 invalid (`bad-cb-height`).
 - **Build system: autotools → CMake**, out-of-tree under `build/`, matching the node and miner
   (`cmake -B build && cmake --build build`). `config.h` is generated from `config.h.in` and
   probes only the feature headers the sources actually test.
