@@ -94,7 +94,12 @@ class Config:
         # still needed (the pool never prunes them; they grow ~1 dir/block forever). 0 = keep all.
         # Must comfortably exceed maturity + the PPLNS window's block span; 500 is very safe.
         self.sharelog_keep_blocks = int(cfg.get("sharelog_keep_blocks", 500))
+        # fearcents/vB, used only when the wallet has no fee estimate (a quiet chain has none);
+        # 1 is the wallet's lowest fee rate (DEFAULT_TRANSACTION_MINFEE)
+        self.fallback_fee_rate = float(cfg.get("fallback_fee_rate", 1.0))
 
+        if self.fallback_fee_rate <= 0:
+            raise ValueError("fallback_fee_rate must be > 0")
         if self.fee_percent < 0 or self.fee_percent >= 100:
             raise ValueError("operator_fee_percent must be in [0, 100)")
         if self.fee_percent > 0 and not self.fee_address:
@@ -349,6 +354,20 @@ def _coinbase_txid(rpc, blockhash):
     return rpc.call("getblock", [blockhash])["tx"][0]
 
 
+def _sendmany(rpc, cfg, amounts):
+    """sendmany with the wallet's own fee estimate; when the wallet has none (no transactions in
+    recent blocks), again with fallback_fee_rate. Returns the txid."""
+    params = ["", amounts, cfg.min_conf, "fdcx-payout PPLNS"]
+    try:
+        return rpc.call("sendmany", params, wallet=True)
+    except RuntimeError as e:
+        if "Fee estimation failed" not in str(e):
+            raise
+    log(f"no fee estimate, paying {cfg.fallback_fee_rate} fearcents/vB")
+    # subtractfeefrom, replaceable, conf_target left at the wallet defaults; estimate_mode, fee_rate
+    return rpc.call("sendmany", params + [None, None, None, "unset", cfg.fallback_fee_rate], wallet=True)
+
+
 def do_payouts(rpc, cfg, state):
     """sendmany everyone whose owed balance has reached the threshold."""
     due = {a: s for a, s in state["balances"].items() if s >= cfg.min_payout}
@@ -362,7 +381,7 @@ def do_payouts(rpc, cfg, state):
         log(f"  {a}  {sats_to_str(s)}")
     if cfg.dry_run:
         return
-    txid = rpc.call("sendmany", ["", amounts, cfg.min_conf, "fdcx-payout PPLNS"], wallet=True)
+    txid = _sendmany(rpc, cfg, amounts)
     for a in due:
         state["balances"][a] -= due[a]                 # paid in full; remainder is 0
     state["payouts"].append({

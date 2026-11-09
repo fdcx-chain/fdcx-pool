@@ -57,6 +57,7 @@ fill the `REPLACE_WITH_*` values. Keys:
 | `operator_fee_address` | where the fee goes (required if fee > 0) |
 | `min_confirmations` | maturity gate (100) |
 | `sharelog_keep_blocks` | prune per-block sharelog dirs older than this many blocks below the oldest block still in play (default 500; 0 = keep all). The pool never prunes them — this is the only safe pruner (it knows which blocks are done). |
+| `fallback_fee_rate` | fearcents/vB, used only when the wallet has no fee estimate (a quiet chain has none); default 1.0, the wallet's lowest fee rate |
 | `dry_run` | compute + log, never `sendmany` |
 
 ## Run
