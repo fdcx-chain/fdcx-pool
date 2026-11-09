@@ -38,9 +38,8 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   (`test/kat_fdcx_pow.cpp`, run via `ctest`) proving the pool hashes shares byte-for-byte
   identically to the node.
 - **`NOTICE.md`** (based-on-ckpool provenance + FDCX modifications) and **`SECURITY.md`**.
-- **`fdcxpool.service`** sample systemd unit (dedicated `fdcxpool` user + home dir; nothing in
-  `/etc`; runtime sockets + `main.pid` under `/home/fdcxpool/run` via `-s`, off the ckpool `/tmp`
-  default), replacing the removed Bitcoin-Core-specific installer scripts.
+- **Runs as a service** under its own user (see `COMPILE.md`), sockets + `main.pid` off the ckpool
+  `/tmp` default via `-s`, replacing the removed Bitcoin-Core-specific installer scripts.
 - **`logshares` now reads from the config file** (`"logshares" : true`), not just the `-L` CLI flag
   — it was CLI-only, so setting it in the conf did nothing; the template now ships it `true` (PPLNS
   requires the sharelogs it produces).

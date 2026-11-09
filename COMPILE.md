@@ -87,32 +87,20 @@ Miners connect with:
 fdcxminer -P stratum+tcp://<tfdcx address>@<pool host>:13330
 ```
 
-## Run as a systemd service
+## Run as a service
 
-A sample unit is shipped: **[`fdcxpool.service`](fdcxpool.service)** (no install script — build
-per above, then use the unit). It mirrors the fdcxd deployment: a **dedicated `fdcxpool` user**
-with its own **home dir**, and everything the pool owns lives under it — nothing in `/etc`:
+Run it under its own user, with the config (it holds the node's RPC login), the logs and the
+control sockets in a folder only that user can read:
 
-```
-/home/fdcxpool/fdcxpool.conf     config
-/home/fdcxpool/logs/             data: fdcxpool.log, users/, workers/, pool/, share logs  ("logdir")
-/home/fdcxpool/run/              control sockets  (-s; keep under the home, not the default /tmp)
+```text
+fdcxpool -c <config> -s <socket folder>
 ```
 
-```bash
-sudo install -m 0755 build/fdcxpool build/fdcxmsg build/notifier /usr/local/bin/
-sudo setcap CAP_NET_BIND_SERVICE=+eip /usr/local/bin/fdcxpool   # bind stratum ports < 1024 if needed
-sudo useradd -r -m -d /home/fdcxpool -s /usr/sbin/nologin fdcxpool
-sudo -u fdcxpool cp my.conf /home/fdcxpool/fdcxpool.conf        # config with real creds
-sudo -u fdcxpool mkdir -p /home/fdcxpool/logs /home/fdcxpool/run
-sudo cp fdcxpool.service /etc/systemd/system/
-sudo systemctl enable --now fdcxpool                           # journalctl -u fdcxpool -f
-```
-
-The unit sets `WorkingDirectory=/home/fdcxpool`, so the config's `"logdir" : "logs"` resolves
-to `/home/fdcxpool/logs`, and `-s /home/fdcxpool/run/` keeps the control sockets off `/tmp`.
-It starts after `fdcxd.service` when the node is on the same box; add `-B` to `ExecStart` for
-solo mode; point `-c` at a testnet config to run testnet.
+- `-c`: the config; a relative `"logdir"` in it is read from the working folder of the service.
+- `-s`: control sockets and `main.pid`; keep them in the pool's own folder, not the default `/tmp`.
+- `-B`: solo mode. Point `-c` at a testnet config to run testnet.
+- The node's RPC must answer before the pool starts. Stratum ports below 1024 need
+  `CAP_NET_BIND_SERVICE` on the binary.
 
 ## KAT (recommended before trusting shares)
 
