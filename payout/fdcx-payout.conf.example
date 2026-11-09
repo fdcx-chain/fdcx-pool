@@ -6,7 +6,7 @@
   "min_payout": 1.0,
   "operator_fee_percent": 0.0,
   "operator_fee_address": "",
-  "min_confirmations": 100,
+  "min_confirmations": 101,
   "sharelog_keep_blocks": 500,
   "fallback_fee_rate": 1.0,
   "dry_run": false

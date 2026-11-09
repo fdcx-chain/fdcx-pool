@@ -6,7 +6,7 @@ config `fdcxaddress`. This script distributes those rewards to the miners who
 actually contributed, Pay-Per-Last-N-Shares:
 
   1. Find blocks the pool mined      -> node wallet coinbase transactions
-  2. Wait for maturity (100 confs)   -> orphaned blocks pay nothing
+  2. Wait until spendable (101 confs) -> orphaned blocks pay nothing
   3. Split the matured reward        -> last-N-shares window from the sharelog
   4. Pay out                         -> sendmany from the pool wallet
 
@@ -34,6 +34,7 @@ import urllib.request
 
 COIN = 100_000_000          # satoshis per FDCX (COIN in src/consensus/amount.h)
 MATURITY = 100              # COINBASE_MATURITY (src/consensus/consensus.h)
+SPENDABLE = MATURITY + 1    # confirmations before the wallet spends a coinbase (wallet blocks-to-maturity)
 PAYOUT_HISTORY_KEEP = 200   # rolling cap on the payouts[] log in the state file
 
 
@@ -86,9 +87,9 @@ class Config:
         self.min_payout = int(round(float(cfg.get("min_payout", 1.0)) * COIN))
         self.fee_percent = float(cfg.get("operator_fee_percent", 0.0))
         self.fee_address = cfg.get("operator_fee_address", "").strip()
-        # Never below COINBASE_MATURITY: a coinbase is unspendable before 100 confs, so a lower
-        # value can't pay anyway — clamp up to the floor.
-        self.min_conf = max(int(cfg.get("min_confirmations", MATURITY)), MATURITY)
+        # Never below SPENDABLE: the wallet spends a coinbase from 101 confs, so a lower value
+        # can't pay anyway — clamp up to the floor.
+        self.min_conf = max(int(cfg.get("min_confirmations", SPENDABLE)), SPENDABLE)
         self.dry_run = bool(cfg.get("dry_run", False))
         # Delete per-block sharelog dirs older than this many blocks below the oldest block
         # still needed (the pool never prunes them; they grow ~1 dir/block forever). 0 = keep all.
@@ -356,16 +357,19 @@ def _coinbase_txid(rpc, blockhash):
 
 def _sendmany(rpc, cfg, amounts):
     """sendmany with the wallet's own fee estimate; when the wallet has none (no transactions in
-    recent blocks), again with fallback_fee_rate. Returns the txid."""
-    params = ["", amounts, cfg.min_conf, "fdcx-payout PPLNS"]
+    recent blocks), again with fallback_fee_rate. Returns the txid.
+
+    The wallet holds only what the miners are owed, so the fee comes out of the payouts: every
+    address pays an equal part of it (subtractfeefrom)."""
+    params = ["", amounts, cfg.min_conf, "fdcx-payout PPLNS", list(amounts)]
     try:
         return rpc.call("sendmany", params, wallet=True)
     except RuntimeError as e:
         if "Fee estimation failed" not in str(e):
             raise
     log(f"no fee estimate, paying {cfg.fallback_fee_rate} fearcents/vB")
-    # subtractfeefrom, replaceable, conf_target left at the wallet defaults; estimate_mode, fee_rate
-    return rpc.call("sendmany", params + [None, None, None, "unset", cfg.fallback_fee_rate], wallet=True)
+    # replaceable, conf_target left at the wallet defaults; estimate_mode, fee_rate
+    return rpc.call("sendmany", params + [None, None, "unset", cfg.fallback_fee_rate], wallet=True)
 
 
 def do_payouts(rpc, cfg, state):

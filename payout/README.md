@@ -10,9 +10,9 @@ state file, stdlib Python 3, talks to `fdcxd` over localhost JSON-RPC.
 | Stage | Source |
 | --- | --- |
 | Find pool-mined blocks | node **wallet** coinbase txs (`listtransactions`) |
-| Maturity / orphan drop | wallet confirmations (needs 100; negative = orphaned → pays nothing) |
+| Maturity / orphan drop | wallet confirmations (needs 101, when the wallet can spend the coinbase; negative = orphaned → pays nothing) |
 | Split the reward | last-**N**-shares window from the pool **sharelog** |
-| Pay | `sendmany` from the pool wallet |
+| Pay | `sendmany` from the pool wallet; the transaction fee is split equally between the paid addresses |
 
 **Window:** `N = window_multiplier × network difficulty`, summed over accepted
 share `diff`. Walks sharelog height dirs newest-first until the window fills;
@@ -55,7 +55,7 @@ fill the `REPLACE_WITH_*` values. Keys:
 | `min_payout` | FDCX; smaller balances carry forward (default 1.0) |
 | `operator_fee_percent` | pool fee, 0–100 (default 0) |
 | `operator_fee_address` | where the fee goes (required if fee > 0) |
-| `min_confirmations` | maturity gate (100) |
+| `min_confirmations` | maturity gate (default and lowest 101) |
 | `sharelog_keep_blocks` | prune per-block sharelog dirs older than this many blocks below the oldest block still in play (default 500; 0 = keep all). The pool never prunes them — this is the only safe pruner (it knows which blocks are done). |
 | `fallback_fee_rate` | fearcents/vB, used only when the wallet has no fee estimate (a quiet chain has none); default 1.0, the wallet's lowest fee rate |
 | `dry_run` | compute + log, never `sendmany` |
