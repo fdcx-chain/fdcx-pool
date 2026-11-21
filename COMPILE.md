@@ -9,7 +9,7 @@ the build box for testing. It does not need a GPU.
 
 The pool talks to `fdcxd` via **`getblocktemplate`/`submitblock` RPC** (+ optional ZMQ
 block-notify), serves miners over **Stratum V1**, and hashes shares with **FDCXHash** (built from
-`src/fdcx-hash`). SHA-256 is portable C, used only for merkle roots / coinbase txids.
+the `fdcx-hash` submodule). SHA-256 is portable C, used only for merkle roots / coinbase txids.
 
 ## Dependencies (Debian/Ubuntu)
 
@@ -17,22 +17,28 @@ block-notify), serves miners over **Stratum V1**, and hashes shares with **FDCXH
 sudo apt install build-essential cmake libzmq3-dev
 ```
 
-- **cmake** — the build system; it also builds `src/fdcx-hash` (FDCXHash, the PoW) as a static
+- **cmake** — the build system; it also builds the `fdcx-hash` submodule (FDCXHash, the PoW) as a static
   lib and links it (single source of truth with the node — no vendored copy).
 - **libzmq3-dev** — optional, for `zmqblock` fast block notifications from `fdcxd`.
 
 ## Build
 
+FDCXHash is a git submodule, so clone with it (in an existing clone: `git submodule update --init`):
+
+```bash
+git clone --recursive https://github.com/fdcx-chain/fdcx-pool.git
+```
+
 **Out-of-tree** — binaries under `build/`, like the node and miner, source tree stays clean:
 
 ```bash
-cd src/fdcx-pool
+cd fdcx-pool
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
 CMake creates `build/` itself — no `mkdir` needed. The build is self-contained: it configures +
-builds `src/fdcx-hash` (→ `build/fdcxhash-build/`) before linking, no manual step. The configure output prints whether the optional ZMQ block-notify was
+builds `fdcx-hash` (→ `build/fdcxhash-build/`) before linking, no manual step. The configure output prints whether the optional ZMQ block-notify was
 found (`ZMQ..............: yes/no`).
 
 Binaries land in **`build/`**: `fdcxpool` (the pool/stratum server), `fdcxmsg` (admin socket
@@ -47,7 +53,7 @@ at deploy time (see the systemd section), not by the build.
 All build output lives under `build/` and is gitignored, so `git` tells you what is disposable:
 
 ```bash
-cd src/fdcx-pool
+cd fdcx-pool
 git clean -dnx .      # DRY RUN: lists every disposable (build) file
 git clean -dfx .      # remove all of it; keeps tracked source + build/.gitkeep
 git restore .         # optional: revert local edits to tracked files (e.g. a conf) to the repo
@@ -59,7 +65,7 @@ the `-dnx` dry run shows you first. Or just `rm -rf build/*` to wipe only the bu
 ## Configure + run (testnet)
 
 ```bash
-cd src/fdcx-pool
+cd fdcx-pool
 cp fdcx-testnet.conf my.conf     # keep real creds OUT of git
 # edit my.conf: set fdcxd rpc user/pass + your fdcxaddress (tfdcx… from `fdcx-cli -testnet getnewaddress`)
 ./build/fdcxpool -c my.conf

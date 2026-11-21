@@ -19,8 +19,11 @@ check_include_file(sys/endian.h  HAVE_SYS_ENDIAN_H)
 check_include_file(linux/un.h    HAVE_LINUX_UN_H)
 
 # ---- FDCXHash (the PoW): single source of truth with the node ------------------
-# Build src/fdcx-hash via its own CMake, out-of-tree, and link its FDCXHash target.
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../fdcx-hash ${CMAKE_BINARY_DIR}/fdcxhash-build)
+# Build the fdcx-hash submodule via its own CMake, out-of-tree, and link its FDCXHash target.
+if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/fdcx-hash/CMakeLists.txt)
+	message(FATAL_ERROR "fdcx-hash submodule is missing: run git submodule update --init")
+endif()
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/fdcx-hash ${CMAKE_BINARY_DIR}/fdcxhash-build)
 
 # ---- required + optional system libs ------------------------------------------
 find_package(Threads REQUIRED)
@@ -40,7 +43,7 @@ endif()
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/config.h.in ${CMAKE_BINARY_DIR}/config.h)
 
 # Common include dirs: generated config.h + the pool sources + the FDCXHash headers.
-set(FDCX_INCLUDES ${CMAKE_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../fdcx-hash)
+set(FDCX_INCLUDES ${CMAKE_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/fdcx-hash)
 
 # ---- libfdcxpool: internal utility + portable SHA-256 (merkle/coinbase) --------
 add_library(fdcxpool_lib STATIC src/libfdcxpool.c src/sha2.c)

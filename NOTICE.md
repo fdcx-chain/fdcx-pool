@@ -13,7 +13,7 @@ source files.
 
 ## Modifications by FearDC (FDCX), 2026 (all under GPL-3.0)
 - PoW share-hash changed from double-SHA256 to **FDCXHash** (via the `fdcx_pow` shim;
-  links `src/fdcx-hash`).
+  links the `fdcx-hash` submodule).
 - Build/link wiring for FDCXHash.
 - Product/binary rebrand **ckpool → fdcxpool** (package, binaries, filenames,
   process names); Bitcoin-named config keys and runtime log strings rebranded to FDCX.
@@ -22,4 +22,4 @@ source files.
   node / trusted-remote cluster modes.
 
 ## Third-party components
-- **FDCXHash** (`src/fdcx-hash`) is MPL-2.0.
+- **FDCXHash** (`fdcx-hash` submodule) is MPL-2.0.

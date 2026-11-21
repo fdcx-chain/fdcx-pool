@@ -2,8 +2,8 @@
 
 Mining pool + stratum server for **FDCX** (FearDC). A fork of
 [ckpool](https://bitbucket.org/ckolivas/ckpool) (© Con Kolivas, GPL-3.0) with the share/block
-PoW hash changed from double-SHA256 to **FDCXHash** (via `src/fdcx_pow.*`, linking the node's
-`src/fdcx-hash`). **Linux only** (epoll/prctl).
+PoW hash changed from double-SHA256 to **FDCXHash** (via `src/fdcx_pow.*`, linking the
+`fdcx-hash` submodule, the same code as the node). **Linux only** (epoll/prctl).
 
 > Status: testnet — mines FDCX blocks end-to-end over **Stratum V1**. Under active development.
 

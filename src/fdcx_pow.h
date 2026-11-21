@@ -2,7 +2,7 @@
  * fdcx_pow.h - C entry point to FDCXHash for fdcxpool (FearDC).
  *
  * Part of fdcx-pool (GPL-3.0), FearDC 2026.
- * fdcxpool is C; FDCXHash (src/fdcx-hash) is C++ — this is the thin C-linkage bridge.
+ * fdcxpool is C; FDCXHash (fdcx-hash submodule) is C++ — this is the thin C-linkage bridge.
  */
 #ifndef FDCX_POW_H
 #define FDCX_POW_H

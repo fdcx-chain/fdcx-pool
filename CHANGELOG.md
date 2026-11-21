@@ -13,8 +13,8 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
 
 ### Changed
 - **PoW hash: double-SHA256 → FDCXHash.** The block-header/share hash now uses FDCXHash (the
-  node's ASIC-resistant PoW) via a C shim `src/fdcx_pow.{c,h}` that links the node's
-  `src/fdcx-hash` — a single source of truth, no vendored copy. `gen_hash` (merkle roots,
+  node's ASIC-resistant PoW) via a C shim `src/fdcx_pow.{c,h}` that links the
+  `fdcx-hash` submodule, the same code as the node — a single source of truth, no vendored copy. `gen_hash` (merkle roots,
   coinbase txids) stays SHA-256d, as in any Bitcoin fork.
 - **Rebrand ckpool → fdcxpool** throughout: package, binaries (`fdcxpool`/`fdcxmsg`/`notifier`),
   filenames (`ckpool.c/h`→`fdcxpool.c/h`, `libckpool`→`libfdcxpool`, `ckpmsg.c`→`fdcxmsg.c`,
