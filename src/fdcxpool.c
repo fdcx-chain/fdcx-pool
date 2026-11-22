@@ -1488,11 +1488,11 @@ static void parse_config(void)
 	yyjson_obj_get_bool(&fdcxpool.logshares, json_conf, "logshares");
 	yyjson_obj_get_bool(&fdcxpool.sendestimate, json_conf, "sendestimate");
 	yyjson_obj_get_double(&fdcxpool.donation, json_conf, "donation");
-	/* Avoid dust-sized donations */
-	if (fdcxpool.donation < 0.1)
+	/* FDCX pools have no donation address; a percent set in the config would pay nobody */
+	if (fdcxpool.donation > 0) {
+		LOGWARNING("Config \"donation\" %.1f is ignored: FDCX pools have no donation address", fdcxpool.donation);
 		fdcxpool.donation = 0;
-	else if (fdcxpool.donation > 99.9)
-		fdcxpool.donation = 99.9;
+	}
 	yyjson_obj_get_string(&fdcxpool.zmqblock, json_conf, "zmqblock");
 
 	yyjson_doc_free(doc);
@@ -1782,22 +1782,16 @@ int main(int argc, char **argv)
 	}
 	for (i = 0; i < fdcxpool.btcds; i++) {
 		if (!fdcxpool.btcdurl[i])
-			fdcxpool.btcdurl[i] = strdup("localhost:8332");
+			fdcxpool.btcdurl[i] = strdup("localhost:3328"); /* fdcxd mainnet RPC */
 		if (!fdcxpool.btcdauth[i])
 			fdcxpool.btcdauth[i] = strdup("user");
 		if (!fdcxpool.btcdpass[i])
 			fdcxpool.btcdpass[i] = strdup("pass");
 	}
 
-	fdcxpool.donaddress = "bc1q28kkr5hk4gnqe3evma6runjrd2pvqyp8fpwfzu";
-
-	/* Donations on testnet are meaningless but required for complete
-	 * testing. Testnet and regtest addresses */
-	fdcxpool.tndonaddress = "tb1qdxclx2qxdh0g67j27v6y6ls0xm9cl2w2xktjq2";
-	fdcxpool.rtdonaddress = "bcrt1qlk935ze2fsu86zjp395uvtegztrkaezawxx0wf";
-
-	if (!fdcxpool.btcaddress && !fdcxpool.btcsolo)
-		quit(0, "Non solo mining must have a btcaddress in config, aborting!");
+	/* Every mode needs an own address: the pool pays to it, a solo pool checks the node's coinbase with it. */
+	if (!fdcxpool.btcaddress)
+		quit(0, "Must have an fdcxaddress in config (solo mode uses it to check the coinbase), aborting!");
 	if (!fdcxpool.blockpoll)
 		fdcxpool.blockpoll = 100;
 	if (!fdcxpool.nonce1length)
@@ -1819,11 +1813,11 @@ int main(int argc, char **argv)
 		fdcxpool.highdiff = 1000000;
 	if (!fdcxpool.logdir)
 		fdcxpool.logdir = strdup("logs");
-	/* Default to a single stratum bind on 0.0.0.0:3333 when no serverurl
+	/* Default to a single stratum bind on 0.0.0.0:3330 (FDCX mainnet stratum) when no serverurl
 	 * is configured. */
 	if (!fdcxpool.serverurls) {
 		fdcxpool.serverurl = ckalloc(sizeof(char *));
-		ASPRINTF(&fdcxpool.serverurl[0], "0.0.0.0:%d", 3333);
+		ASPRINTF(&fdcxpool.serverurl[0], "0.0.0.0:%d", 3330);
 		fdcxpool.serverurls = 1;
 		fdcxpool.server_highdiff = ckzalloc(sizeof(bool));
 		LOGWARNING("No serverurl configured, defaulting stratum listen to %s",

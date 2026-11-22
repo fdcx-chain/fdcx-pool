@@ -2061,15 +2061,16 @@ bool txn_to_address(char *addr, const size_t alen, const uchar *script, const in
 {
 	/* A witness program is at most a 40 byte push, which is 64 groups of 5
 	 * bits, plus the version. */
-	uint8_t p2pkh = 0x00, p2sh = 0x05, data[72];
-	const char *hrp = "bc";
+	/* FDCX mainnet prefixes (chainparams.cpp): base58 35 / 40, bech32 "fdcx" */
+	uint8_t p2pkh = 0x23, p2sh = 0x28, data[72];
+	const char *hrp = "fdcx";
 	int datalen, plen, ver;
 
 	/*
 	 * Which chain ref names, but only once ref is known to be an address at
 	 * all: it is whatever we authorise as, which is a payout address only
 	 * against a solo pool and a worker name against any other. A name that
-	 * merely begins with m, n, 2 or "tb1" must not be read as testnet, or the
+	 * merely begins with m, n, 2 or "tfdcx1" must not be read as testnet, or the
 	 * very log line this exists to let an operator check would name an address
 	 * on the wrong chain. Base58 does not distinguish testnet from regtest, so
 	 * only a bech32 ref can select the latter.
@@ -2077,13 +2078,13 @@ bool txn_to_address(char *addr, const size_t alen, const uchar *script, const in
 	if (ref && *ref) {
 		int refver = b58check_version(ref);
 
-		if (bech32_hrp_is(ref, "bcrt")) {
-			hrp = "bcrt";
+		if (bech32_hrp_is(ref, "rfdcx")) {
+			hrp = "rfdcx";
 			p2pkh = 0x6f;
 			p2sh = 0xc4;
-		} else if (bech32_hrp_is(ref, "tb") || refver == 0x6f || refver == 0xc4) {
+		} else if (bech32_hrp_is(ref, "tfdcx") || refver == 0x6f || refver == 0xc4) {
 			/* Testnet and signet share their prefixes. */
-			hrp = "tb";
+			hrp = "tfdcx";
 			p2pkh = 0x6f;
 			p2sh = 0xc4;
 		}

@@ -5827,25 +5827,7 @@ void *stratifier(void *arg)
 		/* Store this for use elsewhere */
 		hex2bin(scriptsig_header_bin, scriptsig_header, 41);
 		sdata->txnlen = address_to_txn(sdata->txnbin, fdcxpool.btcaddress, fdcxpool.script, fdcxpool.segwit);
-
-		/* Find a valid donation address if possible */
-		if (generator_checkaddr(fdcxpool.donaddress, &fdcxpool.donscript, &fdcxpool.donsegwit)) {
-			fdcxpool.donvalid = true;
-			sdata->dontxnlen = address_to_txn(sdata->dontxnbin, fdcxpool.donaddress, fdcxpool.donscript, fdcxpool.donsegwit);
-			LOGNOTICE("BTC donation address valid %s", fdcxpool.donaddress);
-		} else if (generator_checkaddr(fdcxpool.tndonaddress, &fdcxpool.donscript, &fdcxpool.donsegwit)) {
-			fdcxpool.donaddress = fdcxpool.tndonaddress;
-			fdcxpool.donvalid = true;
-			sdata->dontxnlen = address_to_txn(sdata->dontxnbin, fdcxpool.donaddress, fdcxpool.donscript, fdcxpool.donsegwit);
-			LOGNOTICE("BTC testnet donation address valid %s", fdcxpool.donaddress);
-		} else if (generator_checkaddr(fdcxpool.rtdonaddress, &fdcxpool.donscript, &fdcxpool.donsegwit)) {
-			fdcxpool.donaddress = fdcxpool.rtdonaddress;
-			fdcxpool.donvalid = true;
-			sdata->dontxnlen = address_to_txn(sdata->dontxnbin, fdcxpool.donaddress, fdcxpool.donscript, fdcxpool.donsegwit);
-			LOGNOTICE("BTC regtest donation address valid %s", fdcxpool.donaddress);
-			fdcxpool.regtest = true;
-		} else
-			LOGNOTICE("No valid donation address found");
+		/* no donation output: FDCX pools have no donation address, donvalid stays false */
 	}
 
 	randomiser = time(NULL);

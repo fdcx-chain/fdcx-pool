@@ -74,18 +74,6 @@ static bool server_alive(server_instance_t *si, bool pinging)
 		goto out;
 	}
 	clear_gbtbase(&gbt);
-	if (unlikely(fdcxpool.btcsolo && !fdcxpool.btcaddress)) {
-		/* If no btcaddress is specified in solobtc mode, choose one of
-		 * the donation addresses from mainnet, testnet, or regtest for
-		 * coinbase validation later on, although it will not be used
-		 * for mining. */
-		if (validate_address(cs, fdcxpool.donaddress, &fdcxpool.script, &fdcxpool.segwit))
-			fdcxpool.btcaddress = fdcxpool.donaddress;
-		else if (validate_address(cs, fdcxpool.tndonaddress, &fdcxpool.script, &fdcxpool.segwit))
-			fdcxpool.btcaddress = fdcxpool.tndonaddress;
-		else if (validate_address(cs, fdcxpool.rtdonaddress, &fdcxpool.script, &fdcxpool.segwit))
-			fdcxpool.btcaddress = fdcxpool.rtdonaddress;
-	}
 
 	if (!validate_address(cs, fdcxpool.btcaddress, &fdcxpool.script, &fdcxpool.segwit)) {
 		LOGWARNING("Invalid btcaddress: %s !", fdcxpool.btcaddress);

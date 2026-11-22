@@ -246,14 +246,8 @@ struct fdcxpool_instance {
 	char *btcsig; // Optional signature to add to coinbase
 	bool coinbase_valid; // Coinbase transaction confirmed valid
 
-	bool regtest;
-
-	/* Donation data */
+	/* Donation data: FDCX pools have no donation address, so donvalid stays false and no donation output is made */
 	char *donaddress; // Donation address
-	char *tndonaddress; // Testnet donation address
-	char *rtdonaddress; // Regtest donation address
-	bool donscript; // Donation is a script
-	bool donsegwit; // Donation is segwit
 	bool donvalid; // Donation address works on this network
 	double donation; // Percentage donation to development
 

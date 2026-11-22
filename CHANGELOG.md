@@ -82,6 +82,10 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   from ckpool's ckdb socket protocol, which was never ported. The pool writes accounting events to
   the on-disk `.sharelog` instead (consumed by the PPLNS payout script); nothing referenced the
   enum.
+- **Bitcoin donation addresses** (ckpool developers' mainnet, testnet and regtest) and the network guess
+  that came with them. The pool's built-in defaults are FDCX mainnet: node RPC `localhost:3328`, stratum
+  `0.0.0.0:3330`; `fdcxaddress` is required in solo mode too, and log lines name addresses with FDCX
+  prefixes (`fdcx`/`tfdcx`/`rfdcx`).
 - **Stale upstream docs** describing removed features (`README-CKPOOL*.md`, `README-CKPROXY.md`,
   `README-SOLOMINING.md`); consolidated into `README.md` + `COMPILE.md`. `COPYING`, `AUTHORS`,
   and the upstream `ChangeLog` are kept as provenance.
