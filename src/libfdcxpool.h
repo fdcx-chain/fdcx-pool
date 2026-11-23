@@ -320,7 +320,8 @@ enum share_err {
 	SE_DUPE,
 	SE_HIGH_DIFF,
 	SE_INVALID_VERSION_MASK,
-	SE_NO_WORKBASE
+	SE_NO_WORKBASE,
+	SE_TOO_FAST
 };
 
 static const char __maybe_unused *share_errs[] = {
@@ -340,7 +341,8 @@ static const char __maybe_unused *share_errs[] = {
 	"Duplicate",
 	"Above target",
 	"Invalid version mask",
-	"No workbase"
+	"No workbase",
+	"Too many shares"
 };
 
 #define SHARE_ERR(x) share_errs[((x) + 9)]
@@ -374,6 +376,7 @@ static const int __maybe_unused share_err_codes[] = {
 	23, // SE_HIGH_DIFF            - Low difficulty share
 	20, // SE_INVALID_VERSION_MASK - Other/Unknown
 	20, // SE_NO_WORKBASE          - Other/Unknown
+	20, // SE_TOO_FAST             - Other/Unknown (FDCX: over the share rate of one client, dropped unhashed)
 };
 
 #define SHARE_ERR_CODE(x) share_err_codes[((x) + 9)]

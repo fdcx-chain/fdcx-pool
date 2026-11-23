@@ -36,6 +36,15 @@
 #include "generator.h"
 #include "fdcx_pow.h"
 
+/* FDCX: limits of one client's shares, each share costs a FDCXHash. Vardiff aims at about
+ * 0.3 shares a second; a fast rig at mindiff right after connecting can send more for a few
+ * seconds, so shares over the rate are only dropped unhashed, never counted as bad. An honest
+ * miner checks each share against the target before sending, so a run of bad ones is a
+ * broken or hostile client. */
+#define SHARE_RATE_MAX 10 /* shares a second that are hashed */
+#define SHARE_BAD_ROW_MAX 20 /* bad shares in a row before disconnect */
+#define SHARE_RECENT 64 /* last shares kept to refuse repeats unhashed */
+
 /* Consistent across all pool instances */
 static const char *workpadding = "000000800000000000000000000000000000000000000000000000000000000000000000000000000000000080020000";
 static const char *scriptsig_header = "01000000010000000000000000000000000000000000000000000000000000000000000000ffffffff";
@@ -281,6 +290,15 @@ struct stratum_instance {
 
 	double suggest_diff; /* Stratum client suggested diff */
 	double best_diff; /* Best share found by this instance */
+
+	/* FDCX: each share costs a FDCXHash (about 5 ms), so a client may not make the pool hash
+	 * without end. Shares of one client run on several threads, these are read and written
+	 * atomically. */
+	time_t rate_sec; /* Second the share count below belongs to */
+	int rate_count; /* Shares in that second */
+	int bad_row; /* Bad shares in a row (above target, repeat, ntime, malformed) */
+	uint64_t recent[SHARE_RECENT]; /* Keys of the last shares, repeats are refused before hashing */
+	unsigned int recent_pos;
 
 	sdata_t *sdata; /* Which sdata this client is bound to */
 };
@@ -4036,6 +4054,53 @@ static void check_best_diff(sdata_t *sdata, user_instance_t *user,worker_instanc
 	stratum_send_message(sdata, client, buf);
 }
 
+/* FDCX: true when this share is over SHARE_RATE_MAX in the current second of this client;
+ * the first one over it writes a log line, the rest of that second stays quiet */
+static bool share_too_fast(stratum_instance_t *client, const time_t now_t)
+{
+	int count;
+
+	if (__atomic_load_n(&client->rate_sec, __ATOMIC_RELAXED) != now_t) {
+		__atomic_store_n(&client->rate_sec, now_t, __ATOMIC_RELAXED);
+		__atomic_store_n(&client->rate_count, 0, __ATOMIC_RELAXED);
+	}
+	count = __atomic_add_fetch(&client->rate_count, 1, __ATOMIC_RELAXED);
+	if (count == SHARE_RATE_MAX + 1)
+		LOGNOTICE("Client %s %s sends more than %d shares a second, the rest of this second is dropped unhashed",
+			  client->identity, client->address, SHARE_RATE_MAX);
+	return count > SHARE_RATE_MAX;
+}
+
+/* FDCX: true when this client sent the same share (job, ntime, version, nonce2, nonce) among
+ * its last SHARE_RECENT ones; otherwise the share is kept for the next checks. FNV-1a of the
+ * fields, only to find repeats before hashing, the share table still refuses repeats of any
+ * client after hashing. */
+static bool share_repeat(stratum_instance_t *client, const int64_t id, const uint32_t ntime32,
+			 const uint32_t version_mask32, const char *nonce2, const char *nonce)
+{
+	uint64_t key = 14695981039346656037ULL;
+	unsigned int pos;
+	char fields[256];
+	const char *p;
+	int i;
+
+	snprintf(fields, sizeof(fields), "%"PRId64":%08x:%08x:%s:%s", id, ntime32, version_mask32, nonce2, nonce);
+	for (p = fields; *p; p++) {
+		key ^= (uchar)*p;
+		key *= 1099511628211ULL;
+	}
+	if (!key)
+		key = 1; /* 0 marks an empty slot */
+
+	for (i = 0; i < SHARE_RECENT; i++) {
+		if (__atomic_load_n(&client->recent[i], __ATOMIC_RELAXED) == key)
+			return true;
+	}
+	pos = __atomic_fetch_add(&client->recent_pos, 1, __ATOMIC_RELAXED) % SHARE_RECENT;
+	__atomic_store_n(&client->recent[pos], key, __ATOMIC_RELAXED);
+	return false;
+}
+
 /* Needs to be entered with client holding a ref count. */
 static bool parse_submit(stratum_instance_t *client, yyjson_mut_val *params_val,
 			 enum share_err *err_code)
@@ -4116,6 +4181,13 @@ static bool parse_submit(stratum_instance_t *client, yyjson_mut_val *params_val,
 
 	share = true;
 
+	/* FDCX: more than SHARE_RATE_MAX shares a second from one client are dropped before any
+	 * work, nothing is hashed or written to the share log for them */
+	if (share_too_fast(client, now_t)) {
+		err = SE_TOO_FAST;
+		goto out;
+	}
+
 	if (unlikely(!sdata->current_workbase)) {
 		err = SE_NO_WORKBASE;
 		*err_code = err;
@@ -4162,6 +4234,16 @@ static bool parse_submit(stratum_instance_t *client, yyjson_mut_val *params_val,
 		nonce = strdupa(nonce);
 		nonce[len] = '\0';
 	}
+	/* FDCX: cheap checks before the FDCXHash of submission_diff: ntime the node would refuse
+	 * (cannot be less, forward rolling up to 7000 s), and a share this client sent already */
+	if (ntime32 < wb->ntime32 || ntime32 > wb->ntime32 + 7000) {
+		err = SE_NTIME_INVALID;
+		goto out_put;
+	}
+	if (share_repeat(client, id, ntime32, version_mask32, nonce2, nonce)) {
+		err = SE_DUPE;
+		goto out_put;
+	}
 	if (id < sdata->blockchange_id)
 		stale = true;
 	sdiff = submission_diff(sdata, client, wb, nonce2, ntime32, version_mask32, false,
@@ -4180,11 +4262,6 @@ static bool parse_submit(stratum_instance_t *client, yyjson_mut_val *params_val,
 	if (stale) {
 		err = SE_STALE;
 		goto out_submit;
-	}
-	/* Ntime cannot be less, but allow forward ntime rolling up to max */
-	if (ntime32 < wb->ntime32 || ntime32 > wb->ntime32 + 7000) {
-		err = SE_NTIME_INVALID;
-		goto out_put;
 	}
 	invalid = false;
 out_submit:
@@ -4287,6 +4364,24 @@ out:
 		client->first_invalid = 0;
 		client->reject = 0;
 	}
+
+	/* FDCX: an honest miner checks each share against the target before sending; a run of bad
+	 * ones (above target, repeat, ntime, malformed) disconnects at once instead of after minutes
+	 * of hashing. Stale shares after a block change, unknown jobs (cost no hash) and shares over
+	 * the rate do not count, an accepted share ends the run. */
+	if (err == SE_HIGH_DIFF || err == SE_DUPE || err == SE_NTIME_INVALID ||
+	    err == SE_INVALID_VERSION_MASK || err < SE_NONE) {
+		if (__atomic_add_fetch(&client->bad_row, 1, __ATOMIC_RELAXED) == SHARE_BAD_ROW_MAX) {
+			char badmsg[64];
+
+			LOGNOTICE("Client %s %s sent %d bad shares in a row, disconnecting",
+				  client->identity, client->address, SHARE_BAD_ROW_MAX);
+			snprintf(badmsg, sizeof(badmsg), "Disconnecting for %d bad shares in a row", SHARE_BAD_ROW_MAX);
+			stratum_send_message(sdata, client, badmsg);
+			client->reject = 3;
+		}
+	} else if (result)
+		__atomic_store_n(&client->bad_row, 0, __ATOMIC_RELAXED);
 
 	if (!share)
 		LOGINFO("Invalid share from client %s: %s", client->identity, client->workername);
