@@ -19,6 +19,7 @@
 #include <fenv.h>
 #include <getopt.h>
 #include <grp.h>
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1476,10 +1477,10 @@ static void parse_config(void)
 			fdcxpool.server_highdiff = ckzalloc(sizeof(bool));
 		}
 	}
-	yyjson_obj_get_int64(&fdcxpool.mindiff, json_conf, "mindiff");
-	yyjson_obj_get_int64(&fdcxpool.startdiff, json_conf, "startdiff");
-	yyjson_obj_get_int64(&fdcxpool.highdiff, json_conf, "highdiff");
-	yyjson_obj_get_int64(&fdcxpool.maxdiff, json_conf, "maxdiff");
+	yyjson_obj_get_double(&fdcxpool.mindiff, json_conf, "mindiff");
+	yyjson_obj_get_double(&fdcxpool.startdiff, json_conf, "startdiff");
+	yyjson_obj_get_double(&fdcxpool.highdiff, json_conf, "highdiff");
+	yyjson_obj_get_double(&fdcxpool.maxdiff, json_conf, "maxdiff");
 	yyjson_obj_get_string(&fdcxpool.logdir, json_conf, "logdir");
 	yyjson_obj_get_int(&fdcxpool.maxclients, json_conf, "maxclients");
 	yyjson_obj_get_int64(&fdcxpool.maxsendqueue, json_conf, "maxsendqueue");
@@ -1604,10 +1605,10 @@ static void report_config(void)
 	printf("fdcxsig = %s\n", fdcxpool.btcsig ? fdcxpool.btcsig : "(none)");
 	printf("donation = %.2f\n", fdcxpool.donation);
 
-	printf("mindiff = %"PRId64"\n", fdcxpool.mindiff);
-	printf("startdiff = %"PRId64"\n", fdcxpool.startdiff);
-	printf("highdiff = %"PRId64"\n", fdcxpool.highdiff);
-	printf("maxdiff = %"PRId64"\n", fdcxpool.maxdiff);
+	printf("mindiff = %g\n", fdcxpool.mindiff);
+	printf("startdiff = %g\n", fdcxpool.startdiff);
+	printf("highdiff = %g\n", fdcxpool.highdiff);
+	printf("maxdiff = %g\n", fdcxpool.maxdiff);
 	printf("nonce1length = %d\n", fdcxpool.nonce1length);
 	printf("nonce2length = %d\n", fdcxpool.nonce2length);
 	printf("update_interval = %d\n", fdcxpool.update_interval);
@@ -1804,6 +1805,10 @@ int main(int argc, char **argv)
 		quit(0, "Invalid nonce2length %d specified, must be 2~8", fdcxpool.nonce2length);
 	if (!fdcxpool.update_interval)
 		fdcxpool.update_interval = 30;
+	if (!isfinite(fdcxpool.mindiff) || !isfinite(fdcxpool.startdiff) || !isfinite(fdcxpool.highdiff) ||
+	    !isfinite(fdcxpool.maxdiff) || fdcxpool.mindiff < 0 || fdcxpool.startdiff < 0 || fdcxpool.highdiff < 0 ||
+	    fdcxpool.maxdiff < 0)
+		quit(0, "Invalid mindiff, startdiff, highdiff or maxdiff specified, each must be 0 or more");
 	if (!fdcxpool.mindiff)
 		fdcxpool.mindiff = 1;
 	/* Modern default; match shipped example confs. Override with "startdiff". */

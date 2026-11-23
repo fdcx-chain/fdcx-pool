@@ -90,6 +90,13 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   `README-SOLOMINING.md`); consolidated into `README.md` + `COMPILE.md`. `COPYING`, `AUTHORS`,
   and the upstream `ChangeLog` are kept as provenance.
 
+### Fixed
+- **Payout never pays twice:** each payout is written to the state file before `sendmany` and found again by its comment after a timeout or crash.
+- **Payout orphans:** a block counts as orphaned only when the node reports it off the main chain, a node that does not answer leaves it pending.
+- **Payout addresses:** upper and lower case of one bech32 address are one balance.
+- **Found block id:** the block hash in pool logs and the payout state is the real block id.
+- **Fractional difficulty:** share and network difficulty go below 1 like the chain (floor 1/256), so no block solving hash is lost; `mindiff`, `startdiff`, `highdiff` and `maxdiff` take fractions.
+
 ### Preserved
 - Every `Copyright … Con Kolivas` line and GPL header stays verbatim; the rebrand is
   product/binary only. Attribution and license are unchanged (GPL-3.0).

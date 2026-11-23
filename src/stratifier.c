@@ -156,7 +156,7 @@ struct user_instance {
 
 	int64_t shares;
 
-	int64_t uadiff; /* Shares not yet accounted for in hashmeter */
+	double uadiff; /* Shares not yet accounted for in hashmeter, fraction as share diffs can be below 1 */
 
 	double dsps1; /* Diff shares per second, 1 minute rolling average */
 	double dsps5; /* ... 5 minute ... */
@@ -186,7 +186,7 @@ struct worker_instance {
 
 	int64_t shares;
 
-	int64_t uadiff; /* Shares not yet accounted for in hashmeter */
+	double uadiff; /* Shares not yet accounted for in hashmeter, fraction as share diffs can be below 1 */
 
 	double dsps1;
 	double dsps5;
@@ -231,11 +231,11 @@ struct stratum_instance {
 	uint64_t enonce1_64;
 	int session_id;
 
-	int64_t diff; /* Current diff */
-	int64_t old_diff; /* Previous diff */
+	double diff; /* Current diff, fractions below 1 allowed */
+	double old_diff; /* Previous diff */
 	int64_t diff_change_job_id; /* Last job_id we changed diff */
 
-	int64_t uadiff; /* Shares not yet accounted for in hashmeter */
+	double uadiff; /* Shares not yet accounted for in hashmeter, fraction as share diffs can be below 1 */
 
 	double dsps1; /* Diff shares per second, 1 minute rolling average */
 	double dsps5; /* ... 5 minute ... */
@@ -279,7 +279,7 @@ struct stratum_instance {
 	time_t last_txns; /* Last time this worker requested txn hashes */
 	time_t disconnected_time; /* Time this instance disconnected */
 
-	int64_t suggest_diff; /* Stratum client suggested diff */
+	double suggest_diff; /* Stratum client suggested diff */
 	double best_diff; /* Best share found by this instance */
 
 	sdata_t *sdata; /* Which sdata this client is bound to */
@@ -857,15 +857,15 @@ static void add_base(sdata_t *sdata, workbase_t *wb, bool *new_block)
 	 * value. Share validation and block-solve checks always use
 	 * wb->network_diff / current_workbase->network_diff on the client's
 	 * bound sdata, so mixed-network proxies remain correct. */
+	/* Below 1 as it is: the FDCX floor is 1/256, a hash between that and 1
+	 * solves a block and must reach the node */
 	wb->network_diff = diff_from_nbits(wb->headerbin + 72);
-	if (wb->network_diff < 1)
-		wb->network_diff = 1;
 	stats->network_diff = wb->network_diff;
 
 	ckp_sdata->stats.network_diff = wb->network_diff;
 
 	if (wb->network_diff != old_diff)
-		LOGWARNING("Network diff set to %.1f", wb->network_diff);
+		LOGWARNING("Network diff set to %.6g", wb->network_diff);
 	len = strlen(fdcxpool.logdir) + 8 + 1 + 16 + 1;
 	wb->logdir = ckzalloc(len);
 
@@ -1329,12 +1329,16 @@ out:
  * workbase readcount */
 static char *
 process_block(const workbase_t *wb, const char *coinbase, const int cblen,
-	      const uchar *data, const uchar *hash, uchar *flip32, char *blockhash)
+	      const uchar *data, uchar *flip32, char *blockhash)
 {
 	char *gbt_block, *hexcoinbase, varint[12];
 	int txns = wb->txns + 1;
+	uchar idhash[32];
 
-	flip_32(flip32, hash);
+	/* FDCX: the block id is sha256d of the 80 byte header, like the node's GetHash; the share hash is the
+	 * FDCXHash proof of work and never names the block (preciousblock, stale check and logs use the id) */
+	gen_hash((uchar *)data, idhash, 80);
+	flip_32(flip32, idhash);
 	__bin2hex(blockhash, flip32, 32);
 
 	/* Message format: "data". Size the buffers to the actual coinbase
@@ -1704,6 +1708,12 @@ static stratum_instance_t *__stratum_add_instance(int64_t id, const char *addres
 		if (client->suggest_diff > client->diff)
 			client->diff = client->old_diff = client->suggest_diff;
 	}
+	/* Never start above the network: the miner sends only hashes of its own
+	 * diff, a block solving hash below that would be lost until vardiff */
+	ck_rlock(&sdata->workbase_lock);
+	if (sdata->current_workbase && client->diff > sdata->current_workbase->network_diff)
+		client->diff = client->old_diff = sdata->current_workbase->network_diff;
+	ck_runlock(&sdata->workbase_lock);
 	tv_time(&client->ldc);
 	client->sdata = sdata;
 	sprintf(client->identity, "%"PRId64, id);
@@ -3059,8 +3069,8 @@ static void decay_client(stratum_instance_t *client, double diff, tv_t *now_t)
 
 	/* If we're calling the hashmeter too frequently we'll just end up
 	 * racing and having inappropriate values, so store up diff and update
-	 * at most 20 times per second. Use an integer for uadiff to make the
-	 * update atomic */
+	 * at most 20 times per second. uadiff is a double as share diffs can be
+	 * fractions below 1 */
 	if (tdiff < 0.05) {
 		client->uadiff += diff;
 		return;
@@ -3585,8 +3595,13 @@ static void stratum_send_diff(sdata_t *sdata, const stratum_instance_t *client)
 {
 	yyjson_mut_doc *doc;
 
-	doc = yyjson_mut_pack("{s[I]snss}", "params", client->diff, "id", "method",
-			      "mining.set_difficulty");
+	/* Whole diffs go as integers as before, fractions below 1 as reals */
+	if (client->diff >= 1 && client->diff < 9e15 && client->diff == floor(client->diff))
+		doc = yyjson_mut_pack("{s[I]snss}", "params", (int64_t)client->diff, "id", "method",
+				      "mining.set_difficulty");
+	else
+		doc = yyjson_mut_pack("{s[f]snss}", "params", client->diff, "id", "method",
+				      "mining.set_difficulty");
 	stratum_add_yysend(sdata, doc, client->id, SM_DIFF);
 }
 
@@ -3613,6 +3628,23 @@ static double time_bias(const double tdiff, const double period)
 	return 1.0 - 1.0 / exp(dexp);
 }
 
+/* Vardiff target: whole numbers from 1 up, 3 significant digits below 1, as
+ * the FDCX chain goes down to diff 1/256. Never 0 for a positive rate, and no
+ * log10 of 0 (fdcxpool traps FE_DIVBYZERO and FE_INVALID). */
+static double round_diff(double d)
+{
+	double scale;
+
+	if (d >= 1)
+		return round(d);
+	if (d <= 0)
+		return 0;
+	if (d < 1e-9)
+		d = 1e-9;
+	scale = pow(10, 2 - floor(log10(d)));
+	return round(d * scale) / scale;
+}
+
 /* Needs to be entered with client holding a ref count. */
 static void add_submit(stratum_instance_t *client, const double diff, const bool valid,
 		       const bool submit)
@@ -3621,7 +3653,8 @@ static void add_submit(stratum_instance_t *client, const double diff, const bool
 	worker_instance_t *worker = client->worker_instance;
 	double tdiff, bdiff, dsps, drr, network_diff, bias;
 	user_instance_t *user = client->user_instance;
-	int64_t next_blockid, optimal, mindiff;
+	double optimal, mindiff;
+	int64_t next_blockid;
 	tv_t now_t;
 
 	mutex_lock(&ckp_sdata->uastats_lock);
@@ -3702,9 +3735,9 @@ static void add_submit(stratum_instance_t *client, const double diff, const bool
 	if (mindiff) {
 		if (drr < 0.5)
 			return;
-		optimal = lround(dsps * 2.4);
+		optimal = round_diff(dsps * 2.4);
 	} else
-		optimal = lround(dsps * 3.33);
+		optimal = round_diff(dsps * 3.33);
 
 	/* Clamp to mindiff ~ network_diff */
 
@@ -3721,7 +3754,7 @@ static void add_submit(stratum_instance_t *client, const double diff, const bool
 	/* Set to lower of optimal and network_diff */
 	optimal = MIN(optimal, network_diff);
 
-	if (unlikely(optimal < 1))
+	if (unlikely(optimal <= 0))
 		return;
 
 	if (client->diff == optimal)
@@ -3737,7 +3770,7 @@ static void add_submit(stratum_instance_t *client, const double diff, const bool
 
 	client->ssdc = 0;
 
-	LOGINFO("Client %s biased dsps %.2f dsps %.2f drr %.2f adjust diff from %"PRId64" to: %"PRId64" ",
+	LOGINFO("Client %s biased dsps %.2f dsps %.2f drr %.2f adjust diff from %g to: %g ",
 		client->identity, dsps, client->dsps5, drr, client->diff, optimal);
 
 	copy_tv(&client->ldc, &now_t);
@@ -3785,7 +3818,7 @@ test_blocksolve(const stratum_instance_t *client, const workbase_t *wb, const uc
 	ts_realtime(&ts_now);
 	sprintf(cdfield, "%lu,%lu", ts_now.tv_sec, ts_now.tv_nsec);
 
-		gbt_block = process_block(wb, coinbase, cblen, data, hash, flip32, blockhash);
+		gbt_block = process_block(wb, coinbase, cblen, data, flip32, blockhash);
 
 	doc = yyjson_mut_doc_new(&ckyyalc);
 	val = yyjson_mut_obj(doc);
@@ -4411,24 +4444,22 @@ static void suggest_diff(stratum_instance_t *client, const char *method,
 			 yyjson_mut_val *params_val)
 {
 	yyjson_mut_val *arr_val = yyjson_mut_arr_get(params_val, 0);
-	int64_t sdiff;
+	double sdiff;
 
 	if (unlikely(!client_active(client))) {
 		LOGNOTICE("Attempted to suggest diff on unauthorised client %s", client->identity);
 		return;
 	}
-	if (arr_val && yyjson_mut_is_num(arr_val)) {
-		double dsdiff = yyjson_mut_get_num(arr_val);
-
-		/* Avoid undefined behaviour casting non finite or out of range
-		 * values, relying on the mindiff clamp below */
-		if (unlikely(!isfinite(dsdiff) || dsdiff < 0 || dsdiff > 1e18))
-			dsdiff = 0;
-		sdiff = dsdiff;
-	} else if (sscanf(method, "mining.suggest_difficulty(%"PRId64, &sdiff) != 1) {
+	if (arr_val && yyjson_mut_is_num(arr_val))
+		sdiff = yyjson_mut_get_num(arr_val);
+	else if (sscanf(method, "mining.suggest_difficulty(%lf", &sdiff) != 1) {
 		LOGINFO("Failed to parse suggest_difficulty for client %s", client->identity);
 		return;
 	}
+	/* Non finite, negative or absurd values fall to the mindiff clamp below.
+	 * isfinite first: a compare with NaN would trap, fdcxpool traps FE_INVALID */
+	if (unlikely(!isfinite(sdiff) || sdiff < 0 || sdiff > 1e18))
+		sdiff = 0;
 	/* Clamp suggest diff to global pool mindiff */
 	if (sdiff < fdcxpool.mindiff)
 		sdiff = fdcxpool.mindiff;
@@ -4975,7 +5006,8 @@ static void sauth_process(json_params_t *jp)
 	yyjson_mut_val *err_val;
 	sdata_t *sdata = fdcxpool.sdata;
 	stratum_instance_t *client;
-	int64_t mindiff, client_id;
+	int64_t client_id;
+	double mindiff;
 	bool ret;
 
 	client_id = jp->client_id;

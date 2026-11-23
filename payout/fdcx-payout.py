@@ -31,6 +31,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 COIN = 100_000_000          # satoshis per FDCX (COIN in src/consensus/amount.h)
 MATURITY = 100              # COINBASE_MATURITY (src/consensus/consensus.h)
@@ -63,7 +64,7 @@ def load_json_lenient(path):
 
 class Config:
     """Payout config, with RPC creds + sharelog dir pulled from the pool's
-    own fdcx-testnet.conf so credentials live in exactly one place."""
+    own config (fdcx-mainnet.conf / fdcx-testnet.conf) so credentials live in exactly one place."""
 
     def __init__(self, path):
         cfg = load_json_lenient(path)
@@ -145,15 +146,32 @@ class RPC:
 # state
 # --------------------------------------------------------------------------- #
 
+def normalize_address(addr):
+    """One spelling per address: bech32 is case-insensitive (FDCX1... == fdcx1...), base58 is not.
+    Two spellings of one address in one sendmany fail it ("duplicated address") for everyone."""
+    a = addr.strip()
+    if a.lower().startswith(("fdcx1", "tfdcx1", "rfdcx1")):
+        a = a.lower()
+    return a
+
+
 def load_state(path):
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {
-        "blocks": {},      # blockhash -> {height, reward_sats, status, ...}
-        "balances": {},    # address   -> owed satoshis (below-threshold carry)
-        "payouts": [],     # rolling log of sendmany results
-    }
+            state = json.load(f)
+    else:
+        state = {
+            "blocks": {},      # blockhash -> {height, reward_sats, status, ...}
+            "balances": {},    # address   -> owed satoshis (below-threshold carry)
+            "payouts": [],     # rolling log of sendmany results
+        }
+    state.setdefault("inflight", None)   # payout written before sendmany, cleared once its result is known
+    merged = {}
+    for a, s in state["balances"].items():          # older files can hold two spellings of one address
+        n = normalize_address(a)
+        merged[n] = merged.get(n, 0) + s
+    state["balances"] = merged
+    return state
 
 
 def save_state(path, state):
@@ -196,6 +214,7 @@ def read_accepted_shares(height_dir):
                     diff = rec.get("diff")
                     if not user or not diff or diff <= 0:
                         continue
+                    user = normalize_address(user)
                     cd = rec.get("createdate", "0")     # "sec,nsec"
                     try:
                         sec = float(cd.split(",")[0])
@@ -300,9 +319,14 @@ def mature_blocks(rpc, cfg, state):
     for bh, blk in state["blocks"].items():
         if blk["status"] != "pending":
             continue
-        # confirmations from the wallet tx (authoritative for orphans)
-        conf = _confirmations(rpc, bh)
-        if conf is None or conf < 0:
+        # note: the node answers -1 for a block off the main chain (orphaned, its coinbase is gone);
+        # an RPC failure (node restarting, timeout) is no answer: the block stays pending for the next run
+        try:
+            conf = rpc.call("getblockheader", [bh])["confirmations"]
+        except Exception as e:
+            log(f"block {blk['height']}: no answer from the node, checked again next run ({e})")
+            continue
+        if conf < 0:
             blk["status"] = "orphaned"
             log(f"block {blk['height']} orphaned -> paying nothing")
             continue
@@ -313,14 +337,16 @@ def mature_blocks(rpc, cfg, state):
         target = difficulty * cfg.window_multiplier
         per_addr, total = pplns_window(cfg.sharelog_dir, blk["height"], target)
 
-        # keep only payable (valid) addresses, then renormalise over them
+        # keep only payable (valid) addresses, then renormalise over them; a failed check is no answer,
+        # the whole block waits for the next run instead of giving that miner's part to the others
         valid = {}
-        for addr, d in per_addr.items():
-            try:
+        try:
+            for addr, d in per_addr.items():
                 if rpc.call("validateaddress", [addr]).get("isvalid"):
                     valid[addr] = d
-            except Exception:
-                pass
+        except Exception as e:
+            log(f"block {blk['height']}: address check failed, split again next run ({e})")
+            continue
         vtotal = sum(valid.values())
         credits, fee_sats = distribute(blk["reward_sats"], cfg.fee_percent, valid, vtotal)
 
@@ -338,30 +364,13 @@ def mature_blocks(rpc, cfg, state):
             f"fee {sats_to_str(fee_sats)})")
 
 
-def _confirmations(rpc, blockhash):
-    """Confirmations for a mined block; negative/None => not in main chain."""
-    try:
-        tx = rpc.call("gettransaction", [_coinbase_txid(rpc, blockhash)], wallet=True)
-        return tx.get("confirmations")
-    except Exception:
-        # fall back to the block header (block not in a loaded wallet)
-        try:
-            return rpc.call("getblock", [blockhash])["confirmations"]
-        except Exception:
-            return None
-
-
-def _coinbase_txid(rpc, blockhash):
-    return rpc.call("getblock", [blockhash])["tx"][0]
-
-
-def _sendmany(rpc, cfg, amounts):
+def _sendmany(rpc, cfg, amounts, comment):
     """sendmany with the wallet's own fee estimate; when the wallet has none (no transactions in
     recent blocks), again with fallback_fee_rate. Returns the txid.
 
     The wallet holds only what the miners are owed, so the fee comes out of the payouts: every
     address pays an equal part of it (subtractfeefrom)."""
-    params = ["", amounts, cfg.min_conf, "fdcx-payout PPLNS", list(amounts)]
+    params = ["", amounts, cfg.min_conf, comment, list(amounts)]
     try:
         return rpc.call("sendmany", params, wallet=True)
     except RuntimeError as e:
@@ -372,8 +381,45 @@ def _sendmany(rpc, cfg, amounts):
     return rpc.call("sendmany", params + [None, None, "unset", cfg.fallback_fee_rate], wallet=True)
 
 
+def _apply_payout(state, due, txid, total):
+    for a in due:
+        state["balances"][a] = state["balances"].get(a, 0) - due[a]   # paid in full; remainder is 0
+    state["payouts"].append({
+        "time": int(time.time()),
+        "txid": txid,
+        "count": len(due),
+        "total_sats": total,
+        "amounts": dict(due),                           # per-address breakdown (satoshis)
+    })
+
+
+def resolve_inflight(rpc, cfg, state):
+    """A payout written before its sendmany: find out whether the wallet made it. Made -> book it as paid;
+    not in the wallet -> nothing went out, it is dropped and paid again from the balances. True when resolved."""
+    inflight = state.get("inflight")
+    if not inflight:
+        return True
+    comment = "fdcx-payout " + inflight["id"]
+    try:
+        txs = rpc.call("listtransactions", ["*", 1000, 0, True], wallet=True)
+    except Exception as e:
+        log(f"payout {inflight['id']}: wallet not readable, nothing is paid until it is ({e})")
+        return False
+    sent = [t for t in txs if t.get("comment") == comment and t.get("category") == "send"]
+    if sent:
+        _apply_payout(state, inflight["due"], sent[0]["txid"], inflight["total"])
+        log(f"payout {inflight['id']} was sent before an interruption: {sent[0]['txid']}")
+    else:
+        log(f"payout {inflight['id']} never left the wallet, balances stay owed")
+    state["inflight"] = None
+    save_state(cfg.state_file, state)
+    return True
+
+
 def do_payouts(rpc, cfg, state):
     """sendmany everyone whose owed balance has reached the threshold."""
+    if not resolve_inflight(rpc, cfg, state):
+        return
     due = {a: s for a, s in state["balances"].items() if s >= cfg.min_payout}
     if not due:
         return
@@ -385,16 +431,21 @@ def do_payouts(rpc, cfg, state):
         log(f"  {a}  {sats_to_str(s)}")
     if cfg.dry_run:
         return
-    txid = _sendmany(rpc, cfg, amounts)
-    for a in due:
-        state["balances"][a] -= due[a]                 # paid in full; remainder is 0
-    state["payouts"].append({
-        "time": int(time.time()),
-        "txid": txid,
-        "count": len(due),
-        "total_sats": total,
-        "amounts": {a: due[a] for a in due},           # per-address breakdown (satoshis)
-    })
+    # note: written to disk before sendmany; if anything stops after the wallet made the transaction
+    # (timeout, crash, full disk), the next run finds it by its comment and never pays these balances twice
+    pid = uuid.uuid4().hex
+    state["inflight"] = {"id": pid, "due": dict(due), "total": total, "time": int(time.time())}
+    save_state(cfg.state_file, state)
+    try:
+        txid = _sendmany(rpc, cfg, amounts, "fdcx-payout " + pid)
+    except RuntimeError:
+        # note: the node answered with an error, so no transaction was made; balances stay owed
+        state["inflight"] = None
+        save_state(cfg.state_file, state)
+        raise
+    _apply_payout(state, due, txid, total)
+    state["inflight"] = None
+    save_state(cfg.state_file, state)
     log(f"sent: {txid}")
 
 

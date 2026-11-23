@@ -233,11 +233,11 @@ struct fdcxpool_instance {
 	int nonce1length; // Extranonce1 length
 	int nonce2length; // Extranonce2 length
 
-	/* Difficulty settings */
-	int64_t mindiff; // Default 1
-	int64_t startdiff; // Default 10000
-	int64_t highdiff; // Default 1000000
-	int64_t maxdiff; // No default
+	/* Difficulty settings, fractions below 1 allowed: the FDCX chain itself goes down to 1/256 */
+	double mindiff; // Default 1
+	double startdiff; // Default 10000
+	double highdiff; // Default 1000000
+	double maxdiff; // No default
 
 	/* Coinbase data */
 	char *btcaddress; // Address to mine to

@@ -68,8 +68,35 @@ fdcx-payout.py --config <path>/fdcx-payout.conf --loop     # daemon, --interval 
 fdcx-payout.py --config <path>/fdcx-payout.conf --dry-run  # preview payouts
 ```
 
-Deploy as a systemd **timer** (one-shot every minute) — units + install steps
-are in the private `fdcx/BUILD-NOTES.md`.
+Deploy as a systemd **timer** (one-shot every minute), as the user that runs the pool:
+
+```ini
+# /etc/systemd/system/fdcx-payout.service
+[Unit]
+Description=FDCX pool PPLNS payout
+After=fdcxpool.service fdcxd.service
+
+[Service]
+Type=oneshot
+User=fdcxpool
+ExecStart=/usr/bin/python3 /usr/local/bin/fdcx-payout.py --config /home/fdcxpool/fdcx-payout.conf
+
+# /etc/systemd/system/fdcx-payout.timer
+[Unit]
+Description=Run the FDCX PPLNS payout every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable --now fdcx-payout.timer
+```
 
 ## Audit trail (answering "why didn't I get paid?")
 
