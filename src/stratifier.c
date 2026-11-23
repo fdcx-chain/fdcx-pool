@@ -1709,10 +1709,16 @@ static stratum_instance_t *__stratum_add_instance(int64_t id, const char *addres
 			client->diff = client->old_diff = client->suggest_diff;
 	}
 	/* Never start above the network: the miner sends only hashes of its own
-	 * diff, a block solving hash below that would be lost until vardiff */
+	 * diff, a block solving hash below that would be lost until vardiff.
+	 * Never below pool mindiff either: testnet allows blocks of diff 2^-24
+	 * after 2 minutes without a block, shares that low would flood the pool */
 	ck_rlock(&sdata->workbase_lock);
-	if (sdata->current_workbase && client->diff > sdata->current_workbase->network_diff)
-		client->diff = client->old_diff = sdata->current_workbase->network_diff;
+	if (sdata->current_workbase) {
+		const double cap = MAX(sdata->current_workbase->network_diff, fdcxpool.mindiff);
+
+		if (client->diff > cap)
+			client->diff = client->old_diff = cap;
+	}
 	ck_runlock(&sdata->workbase_lock);
 	tv_time(&client->ldc);
 	client->sdata = sdata;
@@ -3751,7 +3757,9 @@ static void add_submit(stratum_instance_t *client, const double diff, const bool
 	if (fdcxpool.maxdiff)
 		optimal = MIN(optimal, fdcxpool.maxdiff);
 
-	/* Set to lower of optimal and network_diff */
+	/* Set to lower of optimal and network_diff, never below pool mindiff:
+	 * testnet minimum difficulty blocks (2^-24) would flood the pool */
+	network_diff = MAX(network_diff, fdcxpool.mindiff);
 	optimal = MIN(optimal, network_diff);
 
 	if (unlikely(optimal <= 0))
