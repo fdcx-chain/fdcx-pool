@@ -9,5 +9,6 @@
   "min_confirmations": 101,
   "sharelog_keep_blocks": 500,
   "fallback_fee_rate": 1.0,
-  "dry_run": false
+  "dry_run": false,
+  "public_file": "REPLACE_WITH_PATH_TO/pool-public.json"
 }

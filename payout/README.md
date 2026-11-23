@@ -59,6 +59,28 @@ fill the `REPLACE_WITH_*` values. Keys:
 | `sharelog_keep_blocks` | prune per-block sharelog dirs older than this many blocks below the oldest block still in play (default 500; 0 = keep all). The pool never prunes them — this is the only safe pruner (it knows which blocks are done). |
 | `fallback_fee_rate` | fearcents/vB, used only when the wallet has no fee estimate (a quiet chain has none); default 1.0, the wallet's lowest fee rate |
 | `dry_run` | compute + log, never `sendmany` |
+| `public_file` | public pool numbers for the stratum method `fdcx.stats`, the same path as the pool's `publicstats` (empty = not written) |
+
+## Public numbers (`fdcx.stats`)
+
+With `public_file` set, each run also writes one JSON file the pool answers over stratum, so a web
+page or a miner sees what an address earns before its first payout:
+
+- `pool`: hash rate (1 min, 1 h, 1 day), miners, rigs; `blocks` and `payouts`: the last 20.
+- `miners.<address>`: hash rate and rigs (from the pool's `logs/users`), `unpaid` (owed, under
+  `min_payout`), `pending` (its part of found blocks not yet spendable, worked out once a block has
+  2 confirmations; the split at maturity drops invalid addresses, so it can still change), and its
+  last 10 payouts. Amounts in fearcents, hash rates in H/s.
+
+Ask the pool with one line on the stratum port, no subscribe needed:
+
+```
+{"id":1,"method":"fdcx.stats","params":[]}
+{"id":2,"method":"fdcx.stats","params":["<address>"]}
+```
+
+The file holds no IPs and no wallet data. An address without shares for 7 days and nothing owed is
+left out.
 
 ## Run
 
@@ -109,8 +131,9 @@ Three durable records, most authoritative first:
    `{time, txid, count, total_sats, amounts{address: satoshis}}` (rolling last
    200). This is the local proof of who was paid what, and when, tied to the
    txid. `blocks{}` shows each block `pending → distributed | orphaned` with its
-   payee count; `balances{}` shows amounts still owed but **below `min_payout`**
-   (carried forward, not lost).
+   payee count (the newest 5000 are kept, pending ones always); `balances{}`
+   shows amounts still owed but **below `min_payout`** (carried forward, not
+   lost; an address owed nothing has no entry).
 3. **journal** — `journalctl -u fdcx-payout.service` logs found/matured/orphaned
    blocks, a per-recipient line for each payout, and the txid. (Enable
    persistent journald, or rely on the state file, for long retention.)

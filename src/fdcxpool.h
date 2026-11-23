@@ -146,6 +146,9 @@ struct fdcxpool_instance {
 	/* Whether to push a live per-miner earnings estimate to miners via
 	 * client.show_message (config key "sendestimate") */
 	bool sendestimate;
+	/* Public pool numbers written by the payout script, answered to fdcx.stats
+	 * (config key "publicstats", none = fdcx.stats is refused) */
+	char *publicstats;
 	/* Logging level */
 	int loglevel;
 	/* Main process name */
@@ -290,6 +293,7 @@ enum stratum_msgtype {
 	SM_WORKERSTATS,
 	SM_REQTXNS,
 	SM_CONFIGURE,
+	SM_STATS,
 	SM_NONE
 };
 
@@ -317,6 +321,7 @@ static const char __maybe_unused *stratum_msgs[] = {
 	"workerstats",
 	"reqtxns",
 	"mining.configure",
+	"fdcx.stats",
 	""
 };
 

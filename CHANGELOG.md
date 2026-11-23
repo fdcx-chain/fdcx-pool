@@ -45,7 +45,7 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   requires the sharelogs it produces).
 - **Live earnings estimate pushed to miners** (opt-in config `"sendestimate"`, default off). The
   `statsupdate` loop sends each authorised address-user a Stratum `client.show_message` — "you:
-  <hashrate> (~N% of pool) | est ~X FDCX/block | paid after 100 confs" — computed as `(user dsps60 / pool dsps60)
+  <hashrate> (~N% of pool) | est ~X FDCX/block | paid after 101 confs" — computed as `(user dsps60 / pool dsps60)
   × coinbasevalue`. Also whitelisted the `fdcxminer` user-agent for `client->messages` (previously
   only `gminer`), so our miner receives this *and* the existing block-solve broadcasts. (Displayed by
   `fdcxminer`'s new `client.show_message` handler.)
@@ -56,13 +56,22 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   found blocks (reward, confirmations, orphan detection) from the node **wallet**, splits each
   reward over the last-**N**-shares window read from the pool **sharelog** (`N = window_multiplier
   × network diff`; weight = accepted-share `diff`; payee = the sharelog `username`, i.e. the
-  miner's address), and pays via `sendmany` once the coinbase reaches **100 confirmations**
-  (`min_confirmations`, clamped to the 100 `COINBASE_MATURITY` floor; orphans pay nothing). Integer-satoshi largest-remainder split (sums exact), min-payout
+  miner's address), and pays via `sendmany` once the coinbase reaches **101 confirmations**
+  (`min_confirmations`, never below 101, when the wallet can spend a coinbase; orphans pay nothing). Integer-satoshi largest-remainder split (sums exact), min-payout
   carry-forward, configurable operator fee, one-file atomic JSON state, and per-payout audit
   records (`payouts[].amounts`). RPC creds + sharelog dir are reused from the pool's own
   `fdcx-testnet.conf`. Driven by a 1-minute systemd timer (`fdcx-payout.service`/`.timer`). Also
   prunes old per-block sharelog dirs (`sharelog_keep_blocks`, status-gated so nothing still owed
   loses its input) — the pool never prunes them, so the payout is the only safe cleaner.
+- **Public pool numbers, stratum method `fdcx.stats`:** the payout writes `public_file` each run
+  (pool hash rate, recent blocks and payouts, and per address: hash rate, rigs, unpaid, and
+  "pending" = its part of found blocks not yet spendable, final from 2 confirmations). The pool
+  answers `fdcx.stats` from it (config `publicstats`): `[]` gives the pool part, `["<address>"]`
+  that address. No subscribe needed, one ask a second per connection, no IPs in the file.
+- **Nothing grows forever:** an address without a share for 7 days and no connection loses its
+  `logs/users` file (no more writes every minute, not loaded at the next start, back with its next
+  share); the payout keeps the newest 5000 found blocks (pending ones always) and no entry for an
+  address owed nothing.
 
 ### Removed
 - **Stratum V2** — all `sv2_*` sources, the vendored `src/secp256k1` and libsodium deps, and

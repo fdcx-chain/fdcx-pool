@@ -14,10 +14,12 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <math.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #ifdef HAVE_ZMQ_H
@@ -44,6 +46,21 @@
 #define SHARE_RATE_MAX 10 /* shares a second that are hashed */
 #define SHARE_BAD_ROW_MAX 20 /* bad shares in a row before disconnect */
 #define SHARE_RECENT 64 /* last shares kept to refuse repeats unhashed */
+
+/* FDCX: fdcx.stats answers the public pool numbers the payout script writes (publicstats), for
+ * the pool's web page and miners. The file is read again only when it changed, checked at most
+ * once a second; a connection may ask once a second, faster askers are dropped. */
+#define STATS_ADDR_MAX 100 /* longest address accepted in an fdcx.stats ask */
+
+/* FDCX: an address without a share for this long and no connection loses its logs/users file
+ * (no more writes every minute, no file left forever) and is not loaded at the next start;
+ * it comes back with its next share. Same week the workers of a user are kept. */
+#define USER_KEEP_SECS (7 * 86400)
+
+static mutex_t pubstats_lock;
+static yyjson_doc *pubstats_doc; /* last read publicstats, NULL until read */
+static time_t pubstats_checked; /* second of the last mtime check */
+static struct timespec pubstats_mtime; /* mtime of the file in pubstats_doc */
 
 /* Consistent across all pool instances */
 static const char *workpadding = "000000800000000000000000000000000000000000000000000000000000000000000000000000000000000080020000";
@@ -176,6 +193,7 @@ struct user_instance {
 	tv_t last_decay;
 
 	bool authorised; /* Has this username ever been authorised? */
+	bool file_removed; /* FDCX: idle, logs/users file deleted (statsupdate only) */
 	time_t auth_time;
 	time_t failed_authtime; /* Last time this username failed to authorise */
 	int auth_backoff; /* How long to reject any auth attempts since last failure */
@@ -299,6 +317,7 @@ struct stratum_instance {
 	int bad_row; /* Bad shares in a row (above target, repeat, ntime, malformed) */
 	uint64_t recent[SHARE_RECENT]; /* Keys of the last shares, repeats are refused before hashing */
 	unsigned int recent_pos;
+	time_t stats_sec; /* Second of this client's last fdcx.stats ask */
 
 	sdata_t *sdata; /* Which sdata this client is bound to */
 };
@@ -3184,6 +3203,17 @@ static void read_userstats(sdata_t *sdata, int tvsec_diff)
 		if (!strcmp(username, "/") || !strcmp(username, ".") || !strcmp(username, ".."))
 			continue;
 
+		snprintf(s, 4095, "%s/%s", dnam, username);
+		/* FDCX: the file of an active user is written every minute; one untouched for
+		 * USER_KEEP_SECS is an idle user, removed instead of loaded */
+		if (!stat(s, &fdbuf) && now.tv_sec - fdbuf.st_mtime > USER_KEEP_SECS) {
+			if (unlink(s) && errno != ENOENT)
+				LOGWARNING("Failed to remove file of idle user %s: %s", username, strerror(errno));
+			else
+				LOGINFO("Removed file of user %s, no share in %d days", username, USER_KEEP_SECS / 86400);
+			continue;
+		}
+
 		new_user = false;
 		user = get_create_user(sdata, username, &new_user);
 		if (unlikely(!new_user)) {
@@ -3192,7 +3222,6 @@ static void read_userstats(sdata_t *sdata, int tvsec_diff)
 			continue;
 		}
 		users++;
-		snprintf(s, 4095, "%s/%s", dnam, username);
 		fp = fopen(s, "re");
 		if (unlikely(!fp)) {
 			/* Permission problems should be the only reason this happens */
@@ -4587,6 +4616,121 @@ static void init_client(const stratum_instance_t *client, const int64_t client_i
 		stratum_send_update(sdata, client_id, true);
 }
 
+/* FDCX: read publicstats again when its mtime changed, at most once a second. Enter with
+ * pubstats_lock held. A file that does not parse leaves the last good copy. */
+static void pubstats_refresh(const time_t now_t)
+{
+	yyjson_read_err err;
+	struct stat st;
+	yyjson_doc *doc;
+
+	if (pubstats_checked == now_t)
+		return;
+	pubstats_checked = now_t;
+	if (stat(fdcxpool.publicstats, &st))
+		return;
+	if (pubstats_doc && st.st_mtim.tv_sec == pubstats_mtime.tv_sec &&
+	    st.st_mtim.tv_nsec == pubstats_mtime.tv_nsec)
+		return;
+	doc = yyjson_read_file(fdcxpool.publicstats, 0, NULL, &err);
+	if (!doc || !yyjson_is_obj(yyjson_doc_get_root(doc))) {
+		LOGWARNING("Public stats %s not read: %s", fdcxpool.publicstats,
+			   doc ? "not an object" : err.msg);
+		if (doc)
+			yyjson_doc_free(doc);
+		return;
+	}
+	if (pubstats_doc)
+		yyjson_doc_free(pubstats_doc);
+	pubstats_doc = doc;
+	pubstats_mtime = st.st_mtim;
+}
+
+/* FDCX: fdcx.stats [] answers the pool numbers, recent blocks and payouts (all of publicstats
+ * but "miners"); fdcx.stats ["<address>"] answers that address's entry of "miners" (null when
+ * it has none). Needs no subscribe or authorise, so a web page can ask without mining. */
+static void fdcx_stats(sdata_t *sdata, stratum_instance_t *client, const int64_t client_id,
+		       yyjson_mut_val *id_val, yyjson_mut_val *params_val)
+{
+	char addr[STATS_ADDR_MAX + 1] = "";
+	yyjson_mut_val *arr_val, *result, *root;
+	yyjson_val *src, *key, *val;
+	yyjson_obj_iter iter;
+	yyjson_mut_doc *doc;
+	time_t now_t = time(NULL);
+
+	if (__atomic_exchange_n(&client->stats_sec, now_t, __ATOMIC_RELAXED) == now_t) {
+		LOGINFO("Client %s asks fdcx.stats more than once a second, dropped", client->identity);
+		connector_drop_client(client_id);
+		return;
+	}
+	if (!fdcxpool.publicstats || !*fdcxpool.publicstats) {
+		send_yyjson_err(sdata, client_id, id_val, "-5:pool stats are off");
+		return;
+	}
+	arr_val = yyjson_mut_is_arr(params_val) ? yyjson_mut_arr_get(params_val, 0) : NULL;
+	if (arr_val) {
+		const char *s = yyjson_mut_get_str(arr_val);
+		size_t len = s ? strlen(s) : 0;
+		size_t i;
+
+		if (!len || len > STATS_ADDR_MAX) {
+			send_yyjson_err(sdata, client_id, id_val, "-1:bad address");
+			return;
+		}
+		memcpy(addr, s, len + 1);
+		/* bech32 is case-insensitive, the payout script keeps it lower case */
+		if (!strncasecmp(addr, "fdcx1", 5) || !strncasecmp(addr, "tfdcx1", 6) ||
+		    !strncasecmp(addr, "rfdcx1", 6)) {
+			for (i = 0; i < len; i++)
+				addr[i] = tolower((unsigned char)addr[i]);
+		}
+	}
+
+	doc = yyjson_mut_doc_new(&ckyyalc);
+	mutex_lock(&pubstats_lock);
+	pubstats_refresh(now_t);
+	if (!pubstats_doc) {
+		mutex_unlock(&pubstats_lock);
+		yyjson_mut_doc_free(doc);
+		send_yyjson_err(sdata, client_id, id_val, "-5:no pool stats yet");
+		return;
+	}
+	src = yyjson_doc_get_root(pubstats_doc);
+	result = yyjson_mut_obj(doc);
+	if (!*addr) {
+		yyjson_obj_iter_init(src, &iter);
+		while ((key = yyjson_obj_iter_next(&iter))) {
+			val = yyjson_obj_iter_get_val(key);
+			if (yyjson_equals_str(key, "miners"))
+				continue;
+			yyjson_mut_obj_add(result, yyjson_val_mut_copy(doc, key), yyjson_val_mut_copy(doc, val));
+		}
+	} else {
+		const char *head[] = { "updated", "network", "tip" };
+		size_t i;
+
+		for (i = 0; i < sizeof(head) / sizeof(head[0]); i++) {
+			val = yyjson_obj_get(src, head[i]);
+			if (val)
+				yyjson_mut_obj_add_val(doc, result, head[i], yyjson_val_mut_copy(doc, val));
+		}
+		yyjson_mut_obj_add_strcpy(doc, result, "address", addr);
+		val = yyjson_obj_get(yyjson_obj_get(src, "miners"), addr);
+		yyjson_mut_obj_add_val(doc, result, "miner",
+				       val ? yyjson_val_mut_copy(doc, val) : yyjson_mut_null(doc));
+	}
+	mutex_unlock(&pubstats_lock);
+
+	root = yyjson_mut_obj(doc);
+	yyjson_mut_obj_add_val(doc, root, "id", id_val ? yyjson_mut_val_mut_copy(doc, id_val) : yyjson_mut_null(doc));
+	yyjson_mut_obj_add_val(doc, root, "result", result);
+	yyjson_mut_obj_add_null(doc, root, "error");
+	yyjson_mut_doc_set_root(doc, root);
+	LOGDEBUG("Client %s asked fdcx.stats %s", client->identity, *addr ? addr : "(pool)");
+	stratum_add_yysend(sdata, doc, client_id, SM_STATS);
+}
+
 /* Enter with client holding ref count */
 static void parse_method(sdata_t *sdata, stratum_instance_t *client,
 			 const int64_t client_id, yyjson_mut_val *id_val, yyjson_mut_val *method_val,
@@ -4677,6 +4821,11 @@ static void parse_method(sdata_t *sdata, stratum_instance_t *client,
 		yyjson_mut_doc_set_root(doc, root);
 
 		stratum_add_yysend(sdata, doc, client_id, SM_CONFIGURE);
+		return;
+	}
+
+	if (cmdmatch(method, "fdcx.stats")) {
+		fdcx_stats(sdata, client, client_id, id_val, params_val);
 		return;
 	}
 
@@ -5450,6 +5599,33 @@ static void *statsupdate(void __maybe_unused *arg)
 			worker_instance_t *worker;
 			yyjson_mut_val *root;
 
+			/* FDCX: no share for USER_KEEP_SECS and not connected: its file goes once and
+			 * is not written again until the next share */
+			if (user->last_share.tv_sec && time(NULL) - user->last_share.tv_sec > USER_KEEP_SECS) {
+				bool connected;
+
+				ck_rlock(&sdata->instance_lock);
+				connected = user->clients != NULL;
+				ck_runlock(&sdata->instance_lock);
+				if (!connected) {
+					if (!user->file_removed) {
+						char *uname;
+
+						ASPRINTF(&uname, "%s/users/%s", fdcxpool.logdir, user->username);
+						if (unlink(uname) && errno != ENOENT)
+							LOGWARNING("Failed to remove file of idle user %s: %s",
+								   user->username, strerror(errno));
+						else
+							LOGINFO("Removed file of user %s, no share in %d days",
+								user->username, USER_KEEP_SECS / 86400);
+						dealloc(uname);
+						user->file_removed = true;
+					}
+					continue;
+				}
+			}
+			user->file_removed = false;
+
 			if (!user->authorised)
 				continue;
 
@@ -5499,7 +5675,7 @@ static void *statsupdate(void __maybe_unused *arg)
 				else if (hr >= 1e6) { hr /= 1e6; hu = "M"; }
 				else if (hr >= 1e3) { hr /= 1e3; hu = "K"; }
 				snprintf(emsg, sizeof(emsg),
-					 "you: %.2f %sh (~%.1f%% of pool) | est ~%.4f FDCX/block | paid after 100 confs",
+					 "you: %.2f %sh (~%.1f%% of pool) | est ~%.4f FDCX/block | paid after 101 confs",
 					 hr, hu, frac * 100.0, (double)est_reward * frac / 1e8);
 				ck_rlock(&sdata->instance_lock);
 				DL_FOREACH2(user->clients, eclient, user_next)
@@ -6002,6 +6178,7 @@ void *stratifier(void *arg)
 	create_pthread(&pth_statsupdate, statsupdate, NULL);
 
 	mutex_init(&sdata->share_lock);
+	mutex_init(&pubstats_lock);
 	create_pthread(&pth_zmqnotify, zmqnotify, NULL);
 
 	fdcxpool.stratifier_ready = true;

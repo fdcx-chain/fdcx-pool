@@ -37,6 +37,11 @@ COIN = 100_000_000          # satoshis per FDCX (COIN in src/consensus/amount.h)
 MATURITY = 100              # COINBASE_MATURITY (src/consensus/consensus.h)
 SPENDABLE = MATURITY + 1    # confirmations before the wallet spends a coinbase (wallet blocks-to-maturity)
 PAYOUT_HISTORY_KEEP = 200   # rolling cap on the payouts[] log in the state file
+WALLET_TX_LOOK = 1000       # wallet transactions discover_blocks and resolve_inflight read
+# found blocks kept in the state file (pending ones always stay). A removed block must never
+# come back through discover_blocks as new, or it would be paid twice: with 5000 newer blocks
+# kept, it is older than the last WALLET_TX_LOOK wallet transactions.
+BLOCKS_KEEP = 5 * WALLET_TX_LOOK
 
 
 # --------------------------------------------------------------------------- #
@@ -99,6 +104,9 @@ class Config:
         # fearcents/vB, used only when the wallet has no fee estimate (a quiet chain has none);
         # 1 is the wallet's lowest fee rate (DEFAULT_TRANSACTION_MINFEE)
         self.fallback_fee_rate = float(cfg.get("fallback_fee_rate", 1.0))
+        # public pool numbers for the pool's stratum method fdcx.stats (the pool's "publicstats");
+        # empty = not written
+        self.public_file = cfg.get("public_file", "").strip()
 
         if self.fallback_fee_rate <= 0:
             raise ValueError("fallback_fee_rate must be > 0")
@@ -170,13 +178,30 @@ def load_state(path):
     for a, s in state["balances"].items():          # older files can hold two spellings of one address
         n = normalize_address(a)
         merged[n] = merged.get(n, 0) + s
-    state["balances"] = merged
+    # an address owed nothing has no entry, so paid miners do not stay in the file forever
+    state["balances"] = {a: s for a, s in merged.items() if s != 0}
     return state
+
+
+def prune_blocks(state):
+    """Keep the newest BLOCKS_KEEP found blocks; pending blocks are never removed (still owed)."""
+    blocks = state["blocks"]
+    if len(blocks) <= BLOCKS_KEEP:
+        return
+    newest = sorted(blocks, key=lambda bh: blocks[bh]["height"], reverse=True)
+    removed = 0
+    for bh in newest[BLOCKS_KEEP:]:
+        if blocks[bh].get("status") != "pending":
+            del blocks[bh]
+            removed += 1
+    if removed:
+        log(f"state: removed {removed} old finished blocks, {len(blocks)} kept")
 
 
 def save_state(path, state):
     """Atomic write so a crash mid-write never corrupts balances."""
     state["payouts"] = state["payouts"][-PAYOUT_HISTORY_KEEP:]
+    prune_blocks(state)
     d = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".payout-", suffix=".tmp")
     try:
@@ -289,7 +314,7 @@ def log(msg):
 def discover_blocks(rpc, state):
     """Record every coinbase reward the pool wallet has mined. Confirmations
     and orphan status are refreshed on each run from the wallet itself."""
-    txs = rpc.call("listtransactions", ["*", 1000, 0, True], wallet=True)
+    txs = rpc.call("listtransactions", ["*", WALLET_TX_LOOK, 0, True], wallet=True)
     for tx in txs:
         if tx.get("category") not in ("immature", "generate", "orphan"):
             continue
@@ -328,9 +353,11 @@ def mature_blocks(rpc, cfg, state):
             continue
         if conf < 0:
             blk["status"] = "orphaned"
+            blk.pop("preview", None)
             log(f"block {blk['height']} orphaned -> paying nothing")
             continue
         if conf < cfg.min_conf:
+            preview_block(rpc, cfg, bh, blk, conf)
             continue
 
         difficulty = rpc.call("getblock", [bh])["difficulty"]
@@ -357,11 +384,169 @@ def mature_blocks(rpc, cfg, state):
                 state["balances"].get(cfg.fee_address, 0) + fee_sats
 
         blk["status"] = "distributed"
+        blk.pop("preview", None)
         blk["window_total_diff"] = total
         blk["payees"] = len(credits)
         log(f"block {blk['height']} matured: split {sats_to_str(blk['reward_sats'])} "
             f"across {len(credits)} miners (window diff {total:.0f}/{target:.0f}, "
             f"fee {sats_to_str(fee_sats)})")
+
+
+def preview_block(rpc, cfg, bh, blk, conf):
+    """Each miner's part of a block that is not spendable yet, shown as "pending" in the public
+    file. The window holds only shares before the block, so it is final once one more block is
+    on top (2 confs); worked out once then. The real split at maturity also drops invalid
+    addresses, so a part can still change there."""
+    if "preview" in blk or conf < 2:
+        return
+    try:
+        difficulty = rpc.call("getblock", [bh])["difficulty"]
+    except Exception as e:
+        log(f"block {blk['height']}: no pending split this run ({e})")
+        return
+    per_addr, total = pplns_window(cfg.sharelog_dir, blk["height"], difficulty * cfg.window_multiplier)
+    credits, _fee = distribute(blk["reward_sats"], cfg.fee_percent, per_addr, total)
+    blk["preview"] = credits
+
+
+def parse_hashrate(s):
+    """fdcxpool writes hash rates as text with a unit letter ("22.1M"); H/s as a number, 0 if unreadable."""
+    mult = {"K": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15, "E": 1e18}
+    s = str(s).strip()
+    try:
+        if s and s[-1].upper() in mult:
+            return float(s[:-1]) * mult[s[-1].upper()]
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
+PUBLIC_LIST_KEEP = 20       # blocks and payouts in the public file
+PUBLIC_MINER_PAYOUTS = 10   # payouts per address in the public file
+PUBLIC_WORKERS = 50         # rigs per address in the public file
+PUBLIC_IDLE = 7 * 86400     # an address without shares this long is left out (unless owed coins)
+
+
+def read_pool_files(cfg):
+    """Pool numbers (logs/pool/pool.status, three JSON lines) and each address's numbers
+    (logs/users/<address>), as fdcxpool writes them about once a minute."""
+    pool = {}
+    try:
+        with open(os.path.join(cfg.sharelog_dir, "pool", "pool.status"), "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    pool.update(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        pass
+    users = {}
+    now = time.time()
+    for path in glob.glob(os.path.join(cfg.sharelog_dir, "users", "*")):
+        try:
+            # the pool writes an active address's file every minute: an old file is not opened
+            if now - os.path.getmtime(path) > PUBLIC_IDLE:
+                continue
+            with open(path, "r", encoding="utf-8") as f:
+                u = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(u, dict) or now - u.get("lastshare", 0) > PUBLIC_IDLE:
+            continue
+        users[normalize_address(os.path.basename(path))] = u
+    return pool, users
+
+
+def write_public(rpc, cfg, state):
+    """Public pool numbers for the pool's stratum method fdcx.stats: no IPs, no wallet data,
+    only what the chain and the pool page show anyway. Written atomically, the pool reads it
+    when its time changes."""
+    if not cfg.public_file:
+        return
+    info = rpc.call("getblockchaininfo")
+    tip = info["blocks"]
+    pool, users = read_pool_files(cfg)
+
+    miners = {}
+
+    def miner(addr):
+        if addr not in miners:
+            miners[addr] = {"hashrate1m": 0.0, "hashrate1hr": 0.0, "hashrate1d": 0.0,
+                            "lastshare": 0, "workers": [], "unpaid": 0, "pending": 0, "payouts": []}
+        return miners[addr]
+
+    for addr, u in users.items():
+        m = miner(addr)
+        for k in ("hashrate1m", "hashrate1hr", "hashrate1d"):
+            m[k] = parse_hashrate(u.get(k, 0))
+        m["lastshare"] = int(u.get("lastshare", 0))
+        workers = []
+        for w in u.get("worker", []):
+            name = str(w.get("workername", ""))
+            workers.append({
+                "name": (name.split(".", 1)[1] if "." in name else "")[:32],
+                "hashrate1m": parse_hashrate(w.get("hashrate1m", 0)),
+                "hashrate1hr": parse_hashrate(w.get("hashrate1hr", 0)),
+                "lastshare": int(w.get("lastshare", 0)),
+            })
+        workers.sort(key=lambda w: w["hashrate1hr"], reverse=True)
+        m["workers"] = workers[:PUBLIC_WORKERS]
+    for addr, sats in state["balances"].items():
+        if sats > 0:
+            miner(addr)["unpaid"] = sats
+    for blk in state["blocks"].values():
+        if blk.get("status") == "pending":
+            for addr, sats in blk.get("preview", {}).items():
+                miner(addr)["pending"] += sats
+    for p in reversed(state["payouts"]):                 # newest first
+        for addr, sats in p.get("amounts", {}).items():
+            m = miners.get(addr)
+            if m is not None and len(m["payouts"]) < PUBLIC_MINER_PAYOUTS:
+                m["payouts"].append({"time": p["time"], "txid": p["txid"], "amount": sats})
+
+    blocks = []
+    for bh, blk in sorted(state["blocks"].items(), key=lambda kv: kv[1]["height"], reverse=True)[:PUBLIC_LIST_KEEP]:
+        blocks.append({
+            "height": blk["height"],
+            "hash": bh,
+            "time": blk.get("blocktime", 0),
+            "reward": blk["reward_sats"],
+            "status": blk["status"],                     # pending | distributed | orphaned
+            "confirmations": 0 if blk["status"] == "orphaned" else max(0, tip - blk["height"] + 1),
+        })
+    payouts = [{"time": p["time"], "txid": p["txid"], "count": p["count"], "total": p["total_sats"]}
+               for p in reversed(state["payouts"][-PUBLIC_LIST_KEEP:])]
+
+    out = {
+        "updated": int(time.time()),
+        "network": info.get("chain", ""),
+        "tip": tip,
+        "fee_percent": cfg.fee_percent,
+        "min_payout": cfg.min_payout,
+        "min_confirmations": cfg.min_conf,
+        "window_multiplier": cfg.window_multiplier,
+        "pool": {
+            "updated": int(pool.get("lastupdate", 0)),
+            "miners": int(pool.get("Users", 0)),
+            "workers": int(pool.get("Workers", 0)),
+            "hashrate1m": parse_hashrate(pool.get("hashrate1m", 0)),
+            "hashrate1hr": parse_hashrate(pool.get("hashrate1hr", 0)),
+            "hashrate1d": parse_hashrate(pool.get("hashrate1d", 0)),
+        },
+        "blocks": blocks,
+        "payouts": payouts,
+        "miners": miners,
+    }
+    d = os.path.dirname(os.path.abspath(cfg.public_file))
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".public-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(out, f, separators=(",", ":"))
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, cfg.public_file)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def _sendmany(rpc, cfg, amounts, comment):
@@ -383,7 +568,11 @@ def _sendmany(rpc, cfg, amounts, comment):
 
 def _apply_payout(state, due, txid, total):
     for a in due:
-        state["balances"][a] = state["balances"].get(a, 0) - due[a]   # paid in full; remainder is 0
+        rest = state["balances"].get(a, 0) - due[a]     # paid in full; remainder is 0
+        if rest:
+            state["balances"][a] = rest
+        else:
+            state["balances"].pop(a, None)              # owed nothing: no entry kept
     state["payouts"].append({
         "time": int(time.time()),
         "txid": txid,
@@ -401,7 +590,7 @@ def resolve_inflight(rpc, cfg, state):
         return True
     comment = "fdcx-payout " + inflight["id"]
     try:
-        txs = rpc.call("listtransactions", ["*", 1000, 0, True], wallet=True)
+        txs = rpc.call("listtransactions", ["*", WALLET_TX_LOOK, 0, True], wallet=True)
     except Exception as e:
         log(f"payout {inflight['id']}: wallet not readable, nothing is paid until it is ({e})")
         return False
@@ -500,6 +689,10 @@ def run_once(cfg):
     do_payouts(rpc, cfg, state)
     prune_sharelogs(rpc, cfg, state)
     save_state(cfg.state_file, state)
+    try:
+        write_public(rpc, cfg, state)
+    except Exception as e:                              # the public numbers never stop a payout run
+        log(f"public file not written ({e})")
 
 
 def main():

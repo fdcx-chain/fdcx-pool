@@ -1488,6 +1488,7 @@ static void parse_config(void)
 	yyjson_obj_get_bool(&fdcxpool.reconnect, json_conf, "reconnect");
 	yyjson_obj_get_bool(&fdcxpool.logshares, json_conf, "logshares");
 	yyjson_obj_get_bool(&fdcxpool.sendestimate, json_conf, "sendestimate");
+	yyjson_obj_get_string(&fdcxpool.publicstats, json_conf, "publicstats");
 	yyjson_obj_get_double(&fdcxpool.donation, json_conf, "donation");
 	/* FDCX pools have no donation address; a percent set in the config would pay nobody */
 	if (fdcxpool.donation > 0) {
@@ -1625,6 +1626,7 @@ static void report_config(void)
 	printf("loglevel = %d\n", fdcxpool.loglevel);
 	printf("logshares = %d\n", fdcxpool.logshares);
 	printf("sendestimate = %d\n", fdcxpool.sendestimate);
+	printf("publicstats = %s\n", fdcxpool.publicstats ? fdcxpool.publicstats : "");
 	printf("zmqblock = %s\n", fdcxpool.zmqblock);
 
 	printf("fdcxds = %d\n", fdcxpool.btcds);
