@@ -91,11 +91,11 @@ struct pool_stats {
 	double sps15;
 	double sps60;
 
-	/* Diff shares stats */
-	int64_t unaccounted_diff_shares;
-	int64_t accounted_diff_shares;
-	int64_t unaccounted_rejects;
-	int64_t accounted_rejects;
+	/* Diff shares stats; FDCX: share diffs go below 1, so these are fractions */
+	double unaccounted_diff_shares;
+	double accounted_diff_shares;
+	double unaccounted_rejects;
+	double accounted_rejects;
 
 	/* Diff shares per second for 1/5/15... minute rolling averages */
 	double dsps1;
@@ -107,7 +107,7 @@ struct pool_stats {
 	double dsps10080;
 
 	double network_diff;
-	int64_t best_diff;
+	double best_diff;
 };
 
 typedef struct pool_stats pool_stats_t;
@@ -1958,8 +1958,8 @@ static void reset_bestshares(sdata_t *sdata)
 	stratum_instance_t *client, *tmp;
 
 	/* Can do this unlocked since it's just zeroing the values */
-	sdata->stats.accounted_diff_shares =
-	sdata->stats.accounted_shares =
+	sdata->stats.accounted_shares = 0;
+	sdata->stats.accounted_diff_shares = 0;
 	sdata->stats.accounted_rejects = 0;
 	sdata->stats.best_diff = 0;
 
@@ -2697,7 +2697,7 @@ static void get_poolstats(sdata_t *sdata, int *sockd)
 	yyjson_mut_doc *doc;
 
 	mutex_lock(&sdata->stats_lock);
-	doc = yyjson_mut_pack("{sI,sI,si,si,si,sI,sf,sf,sf,sf,sI,sI,sf,sf,sf,sf,sf,sf,sf}",
+	doc = yyjson_mut_pack("{sI,sI,si,si,si,sI,sf,sf,sf,sf,sf,sf,sf,sf,sf,sf,sf,sf,sf}",
 		   "start", stats->start_time.tv_sec, "update", stats->last_update.tv_sec,
 	    "workers", stats->workers, "users", stats->users,
 	    "disconnected", stats->disconnected,
@@ -5828,7 +5828,7 @@ static void *statsupdate(void __maybe_unused *arg)
 					stats->network_diff) / 100;
 		else
 			percent = 0;
-		doc = yyjson_mut_pack("{sf,sI,sI,sI,sf,sf,sf,sf}",
+		doc = yyjson_mut_pack("{sf,sf,sf,sf,sf,sf,sf,sf}",
 		        "diff", percent,
 			"accepted", stats->accounted_diff_shares,
 			"rejected", stats->accounted_rejects,
@@ -5850,9 +5850,8 @@ out_status:
 		/* Update stats 32 times per minute to divide up userstats,
 		 * displaying status every minute. */
 		for (i = 0; i < 32; i++) {
-			int64_t unaccounted_shares,
-				unaccounted_diff_shares,
-				unaccounted_rejects;
+			int64_t unaccounted_shares;
+			double unaccounted_diff_shares, unaccounted_rejects;
 
 			ts_to_tv(&diff, &stats->last_update);
 			cksleep_ms_r(&stats->last_update, 1875);
@@ -5866,8 +5865,8 @@ out_status:
 			unaccounted_shares = stats->unaccounted_shares;
 			unaccounted_diff_shares = stats->unaccounted_diff_shares;
 			unaccounted_rejects = stats->unaccounted_rejects;
-			stats->unaccounted_shares =
-			stats->unaccounted_diff_shares =
+			stats->unaccounted_shares = 0;
+			stats->unaccounted_diff_shares = 0;
 			stats->unaccounted_rejects = 0;
 			mutex_unlock(&sdata->uastats_lock);
 
@@ -5966,9 +5965,9 @@ static void read_poolstats(int *tvsec_diff)
 	yyjson_obj_get_double(&stats->sps5, val, "SPS5m");
 	yyjson_obj_get_double(&stats->sps15, val, "SPS15m");
 	yyjson_obj_get_double(&stats->sps60, val, "SPS1h");
-	yyjson_obj_get_int64(&stats->accounted_diff_shares, val, "accepted");
-	yyjson_obj_get_int64(&stats->accounted_rejects, val, "rejected");
-	yyjson_obj_get_int64(&stats->best_diff, val, "bestshare");
+	yyjson_obj_get_double(&stats->accounted_diff_shares, val, "accepted");
+	yyjson_obj_get_double(&stats->accounted_rejects, val, "rejected");
+	yyjson_obj_get_double(&stats->best_diff, val, "bestshare");
 	yyjson_doc_free(doc);
 
 	LOGINFO("Successfully read pool sps: %s", sps);

@@ -105,7 +105,7 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
 - **Payout addresses:** upper and lower case of one bech32 address are one balance.
 - **Found block id:** the block hash in pool logs and the payout state is the real block id.
 - **Share floods:** each share costs a FDCXHash, so repeats and wrong ntime are refused before hashing, more than 10 shares a second from one client are dropped unhashed ("Too many shares"), and 20 bad shares in a row disconnect at once instead of after 2-3 minutes.
-- **Fractional difficulty:** share and network difficulty go below 1 like the chain (floor 1/256), so no block solving hash is lost; `mindiff`, `startdiff`, `highdiff` and `maxdiff` take fractions.
+- **Fractional difficulty:** share and network difficulty go below 1 like the chain (floor 1/256), so no block solving hash is lost; `mindiff`, `startdiff`, `highdiff` and `maxdiff` take fractions. The pool-wide accepted, rejected and best share counters are fractions too, so the pool hash rate and the miners' earnings estimate work below difficulty 1.
 
 ### Preserved
 - Every `Copyright … Con Kolivas` line and GPL header stays verbatim; the rebrand is
