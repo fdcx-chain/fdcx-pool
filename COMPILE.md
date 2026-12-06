@@ -62,17 +62,20 @@ git restore .         # optional: revert local edits to tracked files (e.g. a co
 ⚠️ `git clean -dfx` also deletes untracked local files such as a `my.conf` holding real creds —
 the `-dnx` dry run shows you first. Or just `rm -rf build/*` to wipe only the build output.
 
-## Configure + run (testnet)
+## Configure + run
 
 ```bash
 cd fdcx-pool
-cp fdcx-testnet.conf my.conf     # keep real creds OUT of git
-# edit my.conf: set fdcxd rpc user/pass + your fdcxaddress (tfdcx… from `fdcx-cli -testnet getnewaddress`)
+cp fdcxpool.conf my.conf         # keep real creds OUT of git
+# edit my.conf: set fdcxd rpc user/pass + your fdcxaddress (fdcx1… from `fdcx-cli getnewaddress`)
 ./build/fdcxpool -c my.conf
 ```
 
+For testnet start from `fdcx-testnet.conf` instead (a `tfdcx1…` address from
+`fdcx-cli -testnet getnewaddress`).
+
 Config keys are FDCX-named: `fdcxd` (node RPC array), `fdcxaddress` (payout), `fdcxsig`.
-Stratum listens on `13330` (testnet) / `3330` (mainnet); node RPC (`13328`/`3328`) stays
+Stratum listens on `3330` (mainnet) / `13330` (testnet); node RPC (`3328`/`13328`) stays
 localhost. **Solo mode is the `-B` CLI flag** (not a config key). See `fdcx-testnet.conf`'s
 inline notes for the full option list.
 
@@ -90,7 +93,9 @@ harm, just slower to notice new blocks.
 
 Miners connect with:
 ```bash
-fdcxminer -P stratum+tcp://<tfdcx address>@<pool host>:13330
+fdcxminer -P stratum+tcp://<fdcx1 address>@<pool host>:3330
+# testnet
+fdcxminer -P stratum+tcp://<tfdcx1 address>@<pool host>:13330
 ```
 
 ## Run as a service

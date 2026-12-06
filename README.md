@@ -5,7 +5,7 @@ Mining pool + stratum server for **FDCX** (FearDC). A fork of
 PoW hash changed from double-SHA256 to **FDCXHash** (via `src/fdcx_pow.*`, linking the
 `fdcx-hash` submodule, the same code as the node). **Linux only** (epoll/prctl).
 
-> Status: testnet — mines FDCX blocks end-to-end over **Stratum V1**. Under active development.
+> Status: mainnet since 2026-12-06 — mines FDCX blocks end-to-end over **Stratum V1**. Under active development.
 
 Trimmed to a lean V1-only pool: the upstream Stratum V2, Cap'n Proto mining-IPC, and the
 proxy / passthrough / node / trusted-remote cluster modes have been removed. What remains is
@@ -15,16 +15,18 @@ the pool + solo (`-B`) talking to a local `fdcxd` over `getblocktemplate` RPC.
 
 See **[COMPILE.md](COMPILE.md)** — dependencies, the out-of-tree build, the systemd unit, and
 the KAT. In short: build under `build/`, point it at a synced `fdcxd` on localhost RPC, and run
-`./src/fdcxpool -c my.conf` (stratum on `:13330` testnet / `:3330` mainnet).
+`./src/fdcxpool -c my.conf` (stratum on `:3330` mainnet / `:13330` testnet).
 
 Config keys are FDCX-named: **`fdcxd`** (node RPC array), **`fdcxaddress`** (payout),
-**`fdcxsig`**. Solo mode is the **`-B`** CLI flag. See `fdcx-testnet.conf`'s inline notes for
-the full option list.
+**`fdcxsig`**. Solo mode is the **`-B`** CLI flag. `fdcxpool.conf` is the mainnet example,
+`fdcx-testnet.conf` the testnet one; its inline notes hold the full option list.
 
 Miners connect with:
 
 ```bash
-fdcxminer -P stratum+tcp://<tfdcx address>@<pool host>:13330
+fdcxminer -P stratum+tcp://<fdcx1 address>@<pool host>:3330
+# testnet
+fdcxminer -P stratum+tcp://<tfdcx1 address>@<pool host>:13330
 ```
 
 ## License & provenance

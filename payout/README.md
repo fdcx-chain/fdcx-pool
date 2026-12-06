@@ -19,7 +19,7 @@ share `diff`. Walks sharelog height dirs newest-first until the window fills;
 each address's cut = its share-diff sum ÷ window total × spendable reward.
 
 **Payees need no registration** — the sharelog is the registry. Each miner's
-stratum username (the `tfdcx…` address; the pool already strips `.worker`) is
+stratum username (the `fdcx1…` address, `tfdcx1…` on testnet; the pool already strips `.worker`) is
 the payee. Invalid usernames are validated out and the rest renormalised.
 
 **Balances carry forward** below `min_payout`; nothing is lost to rounding
@@ -32,11 +32,13 @@ coinbase rewards land in it and `sendmany` can spend them. Keep it a hot wallet
 with a small balance; sweep the bulk to cold storage.
 
 ```bash
-fdcx-cli -testnet createwallet <pool-wallet>
-fdcx-cli -testnet -rpcwallet=<pool-wallet> getnewaddress   # -> put in fdcx-testnet.conf fdcxaddress
+fdcx-cli createwallet <pool-wallet>
+fdcx-cli -rpcwallet=<pool-wallet> getnewaddress   # -> put in the pool config's fdcxaddress
 ```
 
-RPC creds and the sharelog dir are read from the pool's own `fdcx-testnet.conf`
+On testnet add `-testnet` to both.
+
+RPC creds and the sharelog dir are read from the pool's own config
 (`pool_config`), so credentials live in one place. Enable share logging in that
 file: `"logdir"` set (default `logs`) makes the pool write per-block
 `*.sharelog` files the payout reads.
@@ -48,7 +50,7 @@ fill the `REPLACE_WITH_*` values. Keys:
 
 | key | meaning |
 | --- | --- |
-| `pool_config` | path to `fdcx-testnet.conf` (RPC creds + sharelog dir) |
+| `pool_config` | path to the pool config, `fdcxpool.conf` or `fdcx-testnet.conf` (RPC creds + sharelog dir) |
 | `wallet` | node wallet name holding `fdcxaddress` |
 | `state_file` | balances + block/payout state (JSON) |
 | `window_multiplier` | N = this × network difficulty (default 2.0) |

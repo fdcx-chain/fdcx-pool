@@ -69,7 +69,7 @@ def load_json_lenient(path):
 
 class Config:
     """Payout config, with RPC creds + sharelog dir pulled from the pool's
-    own config (fdcx-mainnet.conf / fdcx-testnet.conf) so credentials live in exactly one place."""
+    own config (fdcxpool.conf / fdcx-testnet.conf) so credentials live in exactly one place."""
 
     def __init__(self, path):
         cfg = load_json_lenient(path)

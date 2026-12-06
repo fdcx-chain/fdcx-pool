@@ -1,5 +1,5 @@
 {
-  "pool_config": "REPLACE_WITH_PATH_TO/fdcx-testnet.conf",
+  "pool_config": "REPLACE_WITH_PATH_TO/fdcxpool.conf",
   "wallet": "REPLACE_WITH_POOL_WALLET_NAME",
   "state_file": "REPLACE_WITH_PATH_TO/payout-state.json",
   "window_multiplier": 2.0,
