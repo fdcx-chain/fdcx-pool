@@ -102,8 +102,8 @@ After=fdcxpool.service fdcxd.service
 
 [Service]
 Type=oneshot
-User=fdcxpool
-ExecStart=/usr/bin/python3 /usr/local/bin/fdcx-payout.py --config /home/fdcxpool/fdcx-payout.conf
+User=<pool user>
+ExecStart=/usr/bin/python3 /usr/local/bin/fdcx-payout.py --config <path>/fdcx-payout.conf
 
 # /etc/systemd/system/fdcx-payout.timer
 [Unit]
