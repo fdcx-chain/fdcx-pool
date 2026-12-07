@@ -54,7 +54,7 @@ fill the `REPLACE_WITH_*` values. Keys:
 | `wallet` | node wallet name holding `fdcxaddress` |
 | `state_file` | balances + block/payout state (JSON) |
 | `window_multiplier` | N = this × network difficulty (default 2.0) |
-| `min_payout` | FDCX; smaller balances carry forward (default 1.0) |
+| `min_payout` | FDCX; smaller balances carry forward (default 1.0) and are paid anyway after 7 days without a new credit |
 | `operator_fee_percent` | pool fee, 0–100 (default 0) |
 | `operator_fee_address` | where the fee goes (required if fee > 0) |
 | `min_confirmations` | maturity gate (default and lowest 101) |
@@ -135,7 +135,12 @@ Three durable records, most authoritative first:
    txid. `blocks{}` shows each block `pending → distributed | orphaned` with its
    payee count (the newest 5000 are kept, pending ones always); `balances{}`
    shows amounts still owed but **below `min_payout`** (carried forward, not
-   lost; an address owed nothing has no entry).
+   lost; an address owed nothing has no entry), `credited{}` the time of each
+   one's last credit. An address with no new credit for 7 days is paid what it
+   is owed anyway, in a transaction of its own (at most 200 addresses a run,
+   oldest first, tried again an hour later if the wallet refuses), and its
+   entry is gone; under 0.0001 FDCX is too small to send and is dropped with a
+   journal line.
 3. **journal** — `journalctl -u fdcx-payout.service` logs found/matured/orphaned
    blocks, a per-recipient line for each payout, and the txid. (Enable
    persistent journald, or rely on the state file, for long retention.)

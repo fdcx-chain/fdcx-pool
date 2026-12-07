@@ -71,7 +71,8 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
 - **Nothing grows forever:** an address without a share for 7 days and no connection loses its
   `logs/users` file (no more writes every minute, not loaded at the next start, back with its next
   share); the payout keeps the newest 5000 found blocks (pending ones always) and no entry for an
-  address owed nothing.
+  address owed nothing. A balance under the lowest payout with no new credit for 7 days is paid
+  anyway and its entry removed.
 
 ### Removed
 - **Stratum V2** — all `sv2_*` sources, the vendored `src/secp256k1` and libsodium deps, and

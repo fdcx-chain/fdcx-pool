@@ -42,6 +42,15 @@ WALLET_TX_LOOK = 1000       # wallet transactions discover_blocks and resolve_in
 # come back through discover_blocks as new, or it would be paid twice: with 5000 newer blocks
 # kept, it is older than the last WALLET_TX_LOOK wallet transactions.
 BLOCKS_KEEP = 5 * WALLET_TX_LOOK
+# a balance under min_payout with no new credit for this long is paid anyway, then its entry is gone
+IDLE_PAY_SECS = 7 * 86400
+# an idle balance under this is too small to send (output dust plus its part of the fee): dropped
+# with a log line, the coins stay in the pool wallet
+IDLE_PAY_FLOOR = 10_000
+# idle addresses paid per run, oldest first, so many small addresses never make one huge transaction
+IDLE_PAY_BATCH = 200
+# seconds before an idle payout the wallet refused is tried again
+IDLE_PAY_RETRY = 3600
 
 
 # --------------------------------------------------------------------------- #
@@ -174,13 +183,35 @@ def load_state(path):
             "payouts": [],     # rolling log of sendmany results
         }
     state.setdefault("inflight", None)   # payout written before sendmany, cleared once its result is known
+    state.setdefault("credited", {})     # address -> time of its last credit, kept only while it is owed
     merged = {}
     for a, s in state["balances"].items():          # older files can hold two spellings of one address
         n = normalize_address(a)
         merged[n] = merged.get(n, 0) + s
     # an address owed nothing has no entry, so paid miners do not stay in the file forever
     state["balances"] = {a: s for a, s in merged.items() if s != 0}
+    credited = {}
+    for a, t in state["credited"].items():
+        n = normalize_address(a)
+        credited[n] = max(credited.get(n, 0), t)
+    state["credited"] = {a: t for a, t in credited.items() if a in state["balances"]}
     return state
+
+
+def fill_credited(cfg, state):
+    """A balance without a credit time (state file written before credit times existed) starts from
+    the address's last share in the pool's logs/users file; no file (the pool deletes it after 7 days
+    without a share) or an unreadable one counts as idle."""
+    for a in state["balances"]:
+        if a in state["credited"]:
+            continue
+        t = 0
+        try:
+            with open(os.path.join(cfg.sharelog_dir, "users", a), "r", encoding="utf-8") as f:
+                t = int(json.load(f).get("lastshare", 0))
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        state["credited"][a] = t
 
 
 def prune_blocks(state):
@@ -377,11 +408,14 @@ def mature_blocks(rpc, cfg, state):
         vtotal = sum(valid.values())
         credits, fee_sats = distribute(blk["reward_sats"], cfg.fee_percent, valid, vtotal)
 
+        now = int(time.time())
         for addr, sats in credits.items():
             state["balances"][addr] = state["balances"].get(addr, 0) + sats
+            state["credited"][addr] = now
         if fee_sats > 0 and cfg.fee_address:
             state["balances"][cfg.fee_address] = \
                 state["balances"].get(cfg.fee_address, 0) + fee_sats
+            state["credited"][cfg.fee_address] = now
 
         blk["status"] = "distributed"
         blk.pop("preview", None)
@@ -573,6 +607,7 @@ def _apply_payout(state, due, txid, total):
             state["balances"][a] = rest
         else:
             state["balances"].pop(a, None)              # owed nothing: no entry kept
+            state["credited"].pop(a, None)
     state["payouts"].append({
         "time": int(time.time()),
         "txid": txid,
@@ -606,15 +641,42 @@ def resolve_inflight(rpc, cfg, state):
 
 
 def do_payouts(rpc, cfg, state):
-    """sendmany everyone whose owed balance has reached the threshold."""
+    """sendmany everyone whose owed balance has reached the threshold, then, in a transaction of
+    their own, the balances under it that had no new credit for IDLE_PAY_SECS."""
     if not resolve_inflight(rpc, cfg, state):
         return
     due = {a: s for a, s in state["balances"].items() if s >= cfg.min_payout}
-    if not due:
-        return
+    if due:
+        _pay(rpc, cfg, state, due, "")
+    idle = sorted((a for a, s in state["balances"].items()
+                   if 0 < s < cfg.min_payout and time.time() - state["credited"].get(a, 0) >= IDLE_PAY_SECS),
+                  key=lambda a: state["credited"].get(a, 0))
+    for a in [a for a in idle if state["balances"][a] < IDLE_PAY_FLOOR]:
+        log(f"idle {IDLE_PAY_SECS // 86400} days, {sats_to_str(state['balances'][a])} owed to {a} is under "
+            f"{sats_to_str(IDLE_PAY_FLOOR)}, too small to send: dropped, the coins stay in the pool wallet")
+        idle.remove(a)
+        if not cfg.dry_run:
+            state["balances"].pop(a)
+            state["credited"].pop(a, None)
+    if len(idle) > IDLE_PAY_BATCH:
+        log(f"{len(idle)} idle balances, paying the oldest {IDLE_PAY_BATCH} this run, the rest in the next runs")
+        idle = idle[:IDLE_PAY_BATCH]
+    if idle and time.time() - state.get("idle_failed", 0) >= IDLE_PAY_RETRY:
+        # note: an idle payout that fails (no spendable coin yet, wallet error) leaves the balances owed and
+        # is tried again an hour later; it never stops the run, so pruning and the public file go on
+        try:
+            _pay(rpc, cfg, state, {a: state["balances"][a] for a in idle}, "idle ")
+            state.pop("idle_failed", None)
+        except RuntimeError as e:
+            state["idle_failed"] = int(time.time())
+            log(f"idle payout not sent, tried again in {IDLE_PAY_RETRY // 60} min ({e})")
+
+
+def _pay(rpc, cfg, state, due, kind):
+    """One sendmany of the balances in due, booked in the state file."""
     amounts = {a: sats_to_str(s) for a, s in due.items()}
     total = sum(due.values())
-    log(f"paying {len(due)} miners, total {sats_to_str(total)}"
+    log(f"{kind}paying {len(due)} miners, total {sats_to_str(total)}"
         + (" [dry-run]" if cfg.dry_run else ""))
     for a, s in due.items():                            # per-recipient audit line
         log(f"  {a}  {sats_to_str(s)}")
@@ -684,6 +746,7 @@ def prune_sharelogs(rpc, cfg, state):
 def run_once(cfg):
     rpc = RPC(cfg)
     state = load_state(cfg.state_file)
+    fill_credited(cfg, state)
     discover_blocks(rpc, state)
     mature_blocks(rpc, cfg, state)
     do_payouts(rpc, cfg, state)
