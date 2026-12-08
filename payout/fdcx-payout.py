@@ -51,6 +51,8 @@ IDLE_PAY_FLOOR = 10_000
 IDLE_PAY_BATCH = 200
 # seconds before an idle payout the wallet refused is tried again
 IDLE_PAY_RETRY = 3600
+# reward points per address (its part of the newest pool blocks), for the graph of its page
+REWARDS_KEEP = 12
 
 
 # --------------------------------------------------------------------------- #
@@ -184,6 +186,7 @@ def load_state(path):
         }
     state.setdefault("inflight", None)   # payout written before sendmany, cleared once its result is known
     state.setdefault("credited", {})     # address -> time of its last credit, kept only while it is owed
+    state.setdefault("rewards", {})      # address -> its part of the newest REWARDS_KEEP pool blocks, oldest first
     merged = {}
     for a, s in state["balances"].items():          # older files can hold two spellings of one address
         n = normalize_address(a)
@@ -229,10 +232,19 @@ def prune_blocks(state):
         log(f"state: removed {removed} old finished blocks, {len(blocks)} kept")
 
 
+def prune_rewards(state):
+    """Reward points of an address whose newest block is older than PUBLIC_IDLE go, as the public
+    file leaves such an address out."""
+    cut = time.time() - PUBLIC_IDLE
+    state["rewards"] = {a: pts for a, pts in state["rewards"].items()
+                        if pts and max(p["time"] for p in pts) >= cut}
+
+
 def save_state(path, state):
     """Atomic write so a crash mid-write never corrupts balances."""
     state["payouts"] = state["payouts"][-PAYOUT_HISTORY_KEEP:]
     prune_blocks(state)
+    prune_rewards(state)
     d = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".payout-", suffix=".tmp")
     try:
@@ -385,10 +397,11 @@ def mature_blocks(rpc, cfg, state):
         if conf < 0:
             blk["status"] = "orphaned"
             blk.pop("preview", None)
+            settle_reward_points(state, bh, blk, None)
             log(f"block {blk['height']} orphaned -> paying nothing")
             continue
         if conf < cfg.min_conf:
-            preview_block(rpc, cfg, bh, blk, conf)
+            preview_block(rpc, cfg, state, bh, blk, conf)
             continue
 
         difficulty = rpc.call("getblock", [bh])["difficulty"]
@@ -421,17 +434,22 @@ def mature_blocks(rpc, cfg, state):
         blk.pop("preview", None)
         blk["window_total_diff"] = total
         blk["payees"] = len(credits)
+        add_reward_points(cfg, state, bh, blk, credits)
+        settle_reward_points(state, bh, blk, credits)
         log(f"block {blk['height']} matured: split {sats_to_str(blk['reward_sats'])} "
             f"across {len(credits)} miners (window diff {total:.0f}/{target:.0f}, "
             f"fee {sats_to_str(fee_sats)})")
 
 
-def preview_block(rpc, cfg, bh, blk, conf):
+def preview_block(rpc, cfg, state, bh, blk, conf):
     """Each miner's part of a block that is not spendable yet, shown as "pending" in the public
     file. The window holds only shares before the block, so it is final once one more block is
     on top (2 confs); worked out once then. The real split at maturity also drops invalid
     addresses, so a part can still change there."""
-    if "preview" in blk or conf < 2:
+    if "preview" in blk:
+        add_reward_points(cfg, state, bh, blk, blk["preview"])   # note: a split made before points existed
+        return
+    if conf < 2:
         return
     try:
         difficulty = rpc.call("getblock", [bh])["difficulty"]
@@ -441,6 +459,44 @@ def preview_block(rpc, cfg, bh, blk, conf):
     per_addr, total = pplns_window(cfg.sharelog_dir, blk["height"], difficulty * cfg.window_multiplier)
     credits, _fee = distribute(blk["reward_sats"], cfg.fee_percent, per_addr, total)
     blk["preview"] = credits
+    add_reward_points(cfg, state, bh, blk, credits)
+
+
+def user_hashrate(cfg, addr):
+    """An address's hash rate of the last hour from the pool's logs/users file, 0 when there is none."""
+    if not addr or os.path.basename(addr) != addr or addr.startswith("."):
+        return 0.0
+    try:
+        with open(os.path.join(cfg.sharelog_dir, "users", addr), "r", encoding="utf-8") as f:
+            return parse_hashrate(json.load(f).get("hashrate1hr", 0))
+    except (OSError, ValueError, AttributeError):
+        return 0.0
+
+
+def add_reward_points(cfg, state, bh, blk, credits):
+    """Each address's part of one pool block as a point of its graph, with its hash rate of the last
+    hour at that time; once per block (2 confs, or at maturity when the run missed that), the newest
+    REWARDS_KEEP blocks of an address stay."""
+    if blk.get("points"):
+        return
+    blk["points"] = True
+    for addr, sats in credits.items():
+        pts = state["rewards"].setdefault(addr, [])
+        pts.append({"height": blk["height"], "hash": bh, "time": blk.get("blocktime", 0), "amount": sats,
+                    "hashrate": user_hashrate(cfg, addr), "status": "pending"})
+        pts.sort(key=lambda p: p["height"])
+        del pts[:-REWARDS_KEEP]
+
+
+def settle_reward_points(state, bh, blk, credits):
+    """Points of a block take its end: the split at maturity (which leaves invalid addresses out),
+    or orphaned, keeping the part it would have paid."""
+    for addr, pts in state["rewards"].items():
+        for p in pts:
+            if p["hash"] == bh:
+                p["status"] = blk["status"]
+                if credits is not None:
+                    p["amount"] = credits.get(addr, 0)
 
 
 def parse_hashrate(s):
@@ -506,7 +562,8 @@ def write_public(rpc, cfg, state):
     def miner(addr):
         if addr not in miners:
             miners[addr] = {"hashrate1m": 0.0, "hashrate1hr": 0.0, "hashrate1d": 0.0,
-                            "lastshare": 0, "workers": [], "unpaid": 0, "pending": 0, "payouts": []}
+                            "lastshare": 0, "workers": [], "unpaid": 0, "pending": 0, "payouts": [],
+                            "rewards": []}
         return miners[addr]
 
     for addr, u in users.items():
@@ -532,6 +589,9 @@ def write_public(rpc, cfg, state):
         if blk.get("status") == "pending":
             for addr, sats in blk.get("preview", {}).items():
                 miner(addr)["pending"] += sats
+    for addr, pts in state["rewards"].items():
+        if addr in miners:
+            miners[addr]["rewards"] = pts                # oldest first
     for p in reversed(state["payouts"]):                 # newest first
         for addr, sats in p.get("amounts", {}).items():
             m = miners.get(addr)

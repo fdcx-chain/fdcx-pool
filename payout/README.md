@@ -71,8 +71,11 @@ page or a miner sees what an address earns before its first payout:
 - `pool`: hash rate (1 min, 1 h, 1 day), miners, rigs; `blocks` and `payouts`: the last 20.
 - `miners.<address>`: hash rate and rigs (from the pool's `logs/users`), `unpaid` (owed, under
   `min_payout`), `pending` (its part of found blocks not yet spendable, worked out once a block has
-  2 confirmations; the split at maturity drops invalid addresses, so it can still change), and its
-  last 10 payouts. Amounts in fearcents, hash rates in H/s.
+  2 confirmations; the split at maturity drops invalid addresses, so it can still change), its
+  last 10 payouts, and `rewards`: its part of the newest 12 pool blocks, oldest first, each
+  `{height, hash, time, amount, hashrate, status}` with `hashrate` its rate of the last hour when the
+  part was worked out and `status` like the block's (`pending`, `distributed`, `orphaned`; an
+  orphaned one keeps the part it would have paid). Amounts in fearcents, hash rates in H/s.
 
 Ask the pool with one line on the stratum port, no subscribe needed:
 
@@ -82,7 +85,7 @@ Ask the pool with one line on the stratum port, no subscribe needed:
 ```
 
 The file holds no IPs and no wallet data. An address without shares for 7 days and nothing owed is
-left out.
+left out; the state file drops its reward points 7 days after its newest block.
 
 ## Run
 

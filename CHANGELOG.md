@@ -68,11 +68,13 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   "pending" = its part of found blocks not yet spendable, final from 2 confirmations). The pool
   answers `fdcx.stats` from it (config `publicstats`): `[]` gives the pool part, `["<address>"]`
   that address. No subscribe needed, one ask a second per connection, no IPs in the file.
+- **Reward points per address:** `fdcx.stats ["<address>"]` also gives `rewards`, the address's part of
+  the newest 12 pool blocks with its hash rate of the last hour at that time, for a graph.
 - **Nothing grows forever:** an address without a share for 7 days and no connection loses its
   `logs/users` file (no more writes every minute, not loaded at the next start, back with its next
   share); the payout keeps the newest 5000 found blocks (pending ones always) and no entry for an
   address owed nothing. A balance under the lowest payout with no new credit for 7 days is paid
-  anyway and its entry removed.
+  anyway and its entry removed. Reward points of an address go 7 days after its newest block.
 
 ### Removed
 - **Stratum V2** — all `sv2_*` sources, the vendored `src/secp256k1` and libsodium deps, and
