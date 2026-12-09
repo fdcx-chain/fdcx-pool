@@ -1,7 +1,7 @@
 /*
  * fdcx_pow.cpp - C-linkage bridge from fdcxpool (C) to FDCXHash (C++).
  *
- * Part of fdcx-pool (GPL-3.0), FearDC 2026.
+ * Part of fdcx-pool (GPL-3.0), Copyright (c) 2026 FearDC Team.
  */
 #include "fdcx_pow.h"
 

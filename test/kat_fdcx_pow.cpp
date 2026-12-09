@@ -1,6 +1,6 @@
 /*
  * kat_fdcx_pow.cpp - byte-order / linkage KAT for the FDCX pool's PoW shim.
- * Part of fdcx-pool (GPL-3.0), FearDC 2026.
+ * Part of fdcx-pool (GPL-3.0), Copyright (c) 2026 FearDC Team.
  *
  * Proves, before any share is trusted, that:
  *   1. The pool links the SAME FDCXHash (same coin seed) as the node

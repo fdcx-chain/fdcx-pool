@@ -11,7 +11,7 @@ the FDCX (FearDC) blockchain.
 All original ckpool copyright notices and GPL headers are preserved verbatim in the
 source files.
 
-## Modifications by FearDC (FDCX), 2026 (all under GPL-3.0)
+## Modifications by FearDC Team, 2026 (all under GPL-3.0)
 - PoW share-hash changed from double-SHA256 to **FDCXHash** (via the `fdcx_pow` shim;
   links the `fdcx-hash` submodule).
 - Build/link wiring for FDCXHash.
