@@ -11,8 +11,8 @@ actually contributed, Pay-Per-Last-N-Shares:
   4. Pay out                         -> sendmany from the pool wallet
 
 No database server, no ckdb. State is one JSON file. Talks to fdcxd over
-localhost JSON-RPC (the same rpcuser/rpcpassword the pool uses) and reads the
-pool's own sharelog. Stdlib only; runs under python3 on the pool box.
+localhost JSON-RPC with its own login (the pool's login has no wallet calls) and
+reads the pool's own sharelog. Stdlib only; runs under python3 on the pool box.
 
 Usage:
   fdcx-payout.py --config <path>/fdcx-payout.conf          # one shot
@@ -79,8 +79,8 @@ def load_json_lenient(path):
 
 
 class Config:
-    """Payout config, with RPC creds + sharelog dir pulled from the pool's
-    own config (fdcxpool.conf / fdcx-testnet.conf) so credentials live in exactly one place."""
+    """Payout config, with the node address + sharelog dir pulled from the pool's
+    own config (fdcxpool.conf / fdcx-testnet.conf); the node login is the payout's own."""
 
     def __init__(self, path):
         cfg = load_json_lenient(path)
@@ -89,8 +89,11 @@ class Config:
         node = pool["fdcxd"][0]
 
         self.rpc_url = "http://" + node["url"]        # e.g. 127.0.0.1:13328
-        self.rpc_user = node["auth"]
-        self.rpc_pass = node["pass"]
+        # own node login with the wallet calls (rpcauth + rpcwhitelist in fdcx.conf, see README)
+        self.rpc_user = cfg.get("rpc_user", "")
+        self.rpc_pass = cfg.get("rpc_pass", "")
+        if not self.rpc_user or not self.rpc_pass or self.rpc_pass.startswith("REPLACE_WITH"):
+            raise ValueError("rpc_user and rpc_pass (the payout's own node login) must be set")
         self.wallet = cfg["wallet"]                   # node wallet holding fdcxaddress
 
         # sharelog base: pool "logdir" is relative to the pool config's dir

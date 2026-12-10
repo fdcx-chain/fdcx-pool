@@ -30,21 +30,42 @@ static bool check_required_rule(const char* rule)
 	return false;
 }
 
-/* Take a bitcoin address and do some sanity checks on it, then send it to
- * bitcoind to see if it's a valid address */
+/* Longest address text: a bech32 string is at most 90 characters */
+#define MAX_ADDRESS_LEN 90
+
+/* Take an FDCX address and check that it can be one (base58 and bech32 use only letters and digits), then
+ * send it to fdcxd to see if it's a valid address. A miner's username reaches this, so nothing else is ever
+ * written into the request. */
 bool validate_address(connsock_t *cs, const char *address, bool *script, bool *segwit)
 {
 	yyjson_doc *doc;
 	yyjson_val *root, *res_val, *valid_val, *tmp_val;
-	char rpc_req[128];
+	char rpc_req[160];
 	bool ret = false;
+	size_t i, len;
 
 	if (unlikely(!address)) {
 		LOGWARNING("Null address passed to validate_address");
 		return ret;
 	}
 
-	snprintf(rpc_req, 128, "{\"method\": \"validateaddress\", \"params\": [\"%s\"]}\n", address);
+	len = strlen(address);
+	if (!len || len > MAX_ADDRESS_LEN) {
+		LOGNOTICE("Username of %zu characters is not an address (at most %d), not sent to fdcxd",
+			  len, MAX_ADDRESS_LEN);
+		return ret;
+	}
+	for (i = 0; i < len; i++) {
+		const char c = address[i];
+
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
+			LOGNOTICE("Username of %zu characters is not an address (character %zu is not a letter or digit), not sent to fdcxd",
+				  len, i + 1);
+			return ret;
+		}
+	}
+
+	snprintf(rpc_req, sizeof(rpc_req), "{\"method\": \"validateaddress\", \"params\": [\"%s\"]}\n", address);
 	doc = yyjson_rpc_response(cs, rpc_req);
 	if (!doc) {
 		/* May get a parse error with an invalid address */

@@ -38,10 +38,25 @@ fdcx-cli -rpcwallet=<pool-wallet> getnewaddress   # -> put in the pool config's 
 
 On testnet add `-testnet` to both.
 
-RPC creds and the sharelog dir are read from the pool's own config
-(`pool_config`), so credentials live in one place. Enable share logging in that
-file: `"logdir"` set (default `logs`) makes the pool write per-block
-`*.sharelog` files the payout reads.
+The node address and the sharelog dir are read from the pool's own config
+(`pool_config`). Enable share logging in that file: `"logdir"` set (default
+`logs`) makes the pool write per-block `*.sharelog` files the payout reads.
+
+The payout logs in to the node with its own login, the only one with wallet
+calls; the pool's login gets the mining calls only, so nothing that reaches the
+pool from miners can reach the wallet. Make the payout's login with
+`share/rpcauth/rpcauth.py fdcxpayout` from fdcx-core (it prints the `rpcauth=`
+line and the password once) and put into `fdcx.conf`:
+
+```
+rpcauth=fdcxpayout:<from rpcauth.py>
+rpcwhitelist=fdcxpayout:listtransactions,sendmany,validateaddress,getblock,getblockheader,getblockcount,getblockchaininfo
+rpcwhitelist=<pool rpcuser>:getblocktemplate,submitblock,validateaddress,getblockcount,getblockhash,getbestblockhash,preciousblock,getrawtransaction,sendrawtransaction,decoderawtransaction
+rpcwhitelistdefault=0
+```
+
+`rpcwhitelistdefault=0` keeps every login without a whitelist line (the cookie
+`fdcx-cli` uses) unrestricted. The password goes into `rpc_pass` below.
 
 ## Config
 
@@ -50,7 +65,9 @@ fill the `REPLACE_WITH_*` values. Keys:
 
 | key | meaning |
 | --- | --- |
-| `pool_config` | path to the pool config, `fdcxpool.conf` or `fdcx-testnet.conf` (RPC creds + sharelog dir) |
+| `pool_config` | path to the pool config, `fdcxpool.conf` or `fdcx-testnet.conf` (node address + sharelog dir) |
+| `rpc_user` | the payout's own node login (default in the example `fdcxpayout`) |
+| `rpc_pass` | its password from `rpcauth.py`; keep the file readable only by the pool user (0640) |
 | `wallet` | node wallet name holding `fdcxaddress` |
 | `state_file` | balances + block/payout state (JSON) |
 | `window_multiplier` | N = this × network difficulty (default 2.0) |

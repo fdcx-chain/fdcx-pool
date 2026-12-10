@@ -59,8 +59,9 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   miner's address), and pays via `sendmany` once the coinbase reaches **101 confirmations**
   (`min_confirmations`, never below 101, when the wallet can spend a coinbase; orphans pay nothing). Integer-satoshi largest-remainder split (sums exact), min-payout
   carry-forward, configurable operator fee, one-file atomic JSON state, and per-payout audit
-  records (`payouts[].amounts`). RPC creds + sharelog dir are reused from the pool's own
-  `fdcx-testnet.conf`. Driven by a 1-minute systemd timer (`fdcx-payout.service`/`.timer`). Also
+  records (`payouts[].amounts`). Node address + sharelog dir are read from the pool's own
+  config; the payout logs in with its own node login (`rpc_user`, `rpc_pass`), so the pool's
+  login needs only the mining calls (whitelist in `payout/README.md`). Driven by a 1-minute systemd timer (`fdcx-payout.service`/`.timer`). Also
   prunes old per-block sharelog dirs (`sharelog_keep_blocks`, status-gated so nothing still owed
   loses its input) — the pool never prunes them, so the payout is the only safe cleaner.
 - **Public pool numbers, stratum method `fdcx.stats`:** the payout writes `public_file` each run

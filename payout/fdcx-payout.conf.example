@@ -1,5 +1,7 @@
 {
   "pool_config": "REPLACE_WITH_PATH_TO/fdcxpool.conf",
+  "rpc_user": "fdcxpayout",
+  "rpc_pass": "REPLACE_WITH_RPC_PASSWORD",
   "wallet": "REPLACE_WITH_POOL_WALLET_NAME",
   "state_file": "REPLACE_WITH_PATH_TO/payout-state.json",
   "window_multiplier": 2.0,
