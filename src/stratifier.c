@@ -10,8 +10,10 @@
 #include "config.h"
 
 #include <arpa/inet.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <ctype.h>
@@ -4337,7 +4339,7 @@ out_nowb:
 
 	add_submit(client, diff, result, submit);
 
-	doc = yyjson_mut_pack("{sIsIsssssssssfsfsssbsssissssssssssssssss}",
+	doc = yyjson_mut_pack("{sIsIsssssssssfsfsssbssssssssssss}",
 		"workinfoid", id,
 		"clientid", client->id,
 		"enonce1", client->enonce1,
@@ -4349,11 +4351,7 @@ out_nowb:
 		"hash", hexhash,
 		"result", result,
 		"error", SHARE_ERR(err),
-		"errn", err,
 		"createdate", cdfield,
-		"createby", "code",
-		"createcode", __func__,
-		"createinet", fdcxpool.serverurl[client->server],
 		"workername", client->workername,
 		"username", user->username,
 		"address", client->address,
@@ -6109,10 +6107,77 @@ static void *zmqnotify(void __maybe_unused *arg)
 	return NULL;
 }
 
+/* FDCX: MemAvailable of /proc/meminfo in bytes, 0 when it can not be read */
+static uint64_t mem_available(void)
+{
+	FILE *fp = fopen("/proc/meminfo", "re");
+	uint64_t kb = 0;
+	char line[128];
+
+	if (!fp)
+		return 0;
+	while (fgets(line, sizeof(line), fp)) {
+		if (sscanf(line, "MemAvailable: %" SCNu64 " kB", &kb) == 1)
+			break;
+	}
+	fclose(fp);
+	return kb * 1024;
+}
+
+/* FDCX: "fulldataset" keeps the whole FDCXHash dataset in RAM, so a share check reads it
+ * instead of computing it from the light cache (about 5 ms of CPU a share). It is built at the
+ * lowest CPU priority on every core while shares use the light cache, and only when the box has
+ * the RAM for it plus FULLDATASET_SPARE left for the node and everything else. */
+#define FULLDATASET_SPARE (1ULL << 30)
+
+static void *fulldataset_build(void __maybe_unused *arg)
+{
+	uint64_t need, avail;
+	long cpus;
+	int threads, ret;
+	time_t start;
+
+	pthread_detach(pthread_self());
+	rename_proc("fulldataset");
+
+	need = fdcx_pow_full_size();
+	avail = mem_available();
+	cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	threads = cpus > 0 ? (int)cpus : 1;
+	if (!need) {
+		LOGERR("Full dataset not built: no memory for the light cache, shares stay on it");
+		return NULL;
+	}
+	if (!avail) {
+		LOGERR("Full dataset not built: MemAvailable in /proc/meminfo could not be read, shares stay on the light cache");
+		return NULL;
+	}
+	if (avail < need + FULLDATASET_SPARE) {
+		LOGERR("Full dataset not built: it needs %.2f GB + %.2f GB spare, %.2f GB is available; shares stay on the light cache",
+		       need / 1e9, FULLDATASET_SPARE / 1e9, avail / 1e9);
+		return NULL;
+	}
+	/* the build threads inherit this priority: the node and the share checks come first */
+	if (setpriority(PRIO_PROCESS, syscall(SYS_gettid), 19))
+		LOGWARNING("Full dataset: CPU priority of the build not lowered: %s", strerror(errno));
+	LOGWARNING("Full dataset: building %.2f GB on %d threads at the lowest CPU priority, shares use the light cache until it is done",
+		   need / 1e9, threads);
+	start = time(NULL);
+	ret = fdcx_pow_full_build(threads);
+	if (!ret)
+		LOGWARNING("Full dataset: built and checked in %ld s, shares are checked with it from now on",
+			   (long)(time(NULL) - start));
+	else if (ret < 0)
+		LOGERR("Full dataset: its hashes differ from the light cache, not used; shares stay on the light cache");
+	else
+		LOGERR("Full dataset not built: %s; shares stay on the light cache", strerror(ret));
+	return NULL;
+}
+
 
 void *stratifier(void *arg)
 {
-	pthread_t pth_blockupdate, pth_statsupdate, pth_throbber, pth_zmqnotify;
+	pthread_t pth_blockupdate, pth_statsupdate, pth_throbber, pth_zmqnotify, pth_fulldataset;
 	proc_instance_t *pi = (proc_instance_t *)arg;
 	int threads, tvsec_diff = 0;
 	int64_t randomiser;
@@ -6179,6 +6244,8 @@ void *stratifier(void *arg)
 	mutex_init(&sdata->share_lock);
 	mutex_init(&pubstats_lock);
 	create_pthread(&pth_zmqnotify, zmqnotify, NULL);
+	if (fdcxpool.fulldataset)
+		create_pthread(&pth_fulldataset, fulldataset_build, NULL);
 
 	fdcxpool.stratifier_ready = true;
 	LOGWARNING("%s stratifier ready", fdcxpool.name);

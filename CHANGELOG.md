@@ -4,9 +4,9 @@ Notable changes in **fdcxpool** relative to upstream **ckpool** (© Con Kolivas,
 Upstream ckpool's own history is preserved verbatim in [ChangeLog](ChangeLog); this file
 records only what the FDCX fork adds, changes, and removes.
 
-## [Unreleased]
+## [1.0.0] - 2026-12-11
 
-Pre-release. FDCX is a Bitcoin-fork PoW coin, so ckpool's block/coinbase/merkle/stratum/GBT
+FDCX is a Bitcoin-fork PoW coin, so ckpool's block/coinbase/merkle/stratum/GBT
 machinery already fits — the only consensus change is the PoW hash. Most of what follows is
 rebrand, build wiring, and trimming ckpool down to a lean, single-purpose pool; the one net-new
 piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon was never ported).
@@ -32,6 +32,7 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
 - **Build system: autotools → CMake**, out-of-tree under `build/`, matching the node and miner
   (`cmake -B build && cmake --build build`). `config.h` is generated from `config.h.in` and
   probes only the feature headers the sources actually test.
+- **Smaller share log:** lines leave out the constant `createby`, `createcode`, `createinet` and the duplicate `errn`; the payout window adds each share once.
 
 ### Added
 - **FDCXHash PoW shim** `src/fdcx_pow.{c,h}` and a byte-order **known-answer test**
@@ -76,6 +77,7 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   share); the payout keeps the newest 5000 found blocks (pending ones always) and no entry for an
   address owed nothing. A balance under the lowest payout with no new credit for 7 days is paid
   anyway and its entry removed. Reward points of an address go 7 days after its newest block.
+- **`fulldataset` config** (default off): the hash dataset (4.83 GB RAM) is built at start at the lowest CPU priority, then shares are checked with it for a small part of the CPU.
 
 ### Removed
 - **Stratum V2** — all `sv2_*` sources, the vendored `src/secp256k1` and libsodium deps, and

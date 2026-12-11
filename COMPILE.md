@@ -112,6 +112,9 @@ fdcxpool -c <config> -s <socket folder>
 - `-B`: solo mode. Point `-c` at a testnet config to run testnet.
 - The node's RPC must answer before the pool starts. Stratum ports below 1024 need
   `CAP_NET_BIND_SERVICE` on the binary.
+- Each connected rig takes one open file and the pool takes at most 90% of its open file limit as
+  rigs. A systemd service gets 1024 unless set (921 rigs): set `LimitNOFILE=65536` in the unit. The
+  log shows the number at start ("Setting maxclients to ...").
 
 ## KAT (recommended before trusting shares)
 

@@ -146,6 +146,9 @@ struct fdcxpool_instance {
 	/* Whether to push a live per-miner earnings estimate to miners via
 	 * client.show_message (config key "sendestimate") */
 	bool sendestimate;
+	/* Build the full FDCXHash dataset (4.83 GB RAM) at start and check shares with it
+	 * instead of the light cache (config key "fulldataset", default off) */
+	bool fulldataset;
 	/* Public pool numbers written by the payout script, answered to fdcx.stats
 	 * (config key "publicstats", none = fdcx.stats is refused) */
 	char *publicstats;

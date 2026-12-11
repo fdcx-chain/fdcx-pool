@@ -1488,6 +1488,7 @@ static void parse_config(void)
 	yyjson_obj_get_bool(&fdcxpool.reconnect, json_conf, "reconnect");
 	yyjson_obj_get_bool(&fdcxpool.logshares, json_conf, "logshares");
 	yyjson_obj_get_bool(&fdcxpool.sendestimate, json_conf, "sendestimate");
+	yyjson_obj_get_bool(&fdcxpool.fulldataset, json_conf, "fulldataset");
 	yyjson_obj_get_string(&fdcxpool.publicstats, json_conf, "publicstats");
 	yyjson_obj_get_double(&fdcxpool.donation, json_conf, "donation");
 	/* FDCX pools have no donation address; a percent set in the config would pay nobody */
@@ -1880,6 +1881,7 @@ int main(int argc, char **argv)
 	if (!open_logfile())
 		quit(1, "Failed to make open log file %s", buf);
 	launch_logger();
+	LOGWARNING("%s %s starting", fdcxpool.name, FDCXPOOL_VERSION);
 
 	fdcxpool.main.processname = strdup("main");
 	fdcxpool.main.sockname = strdup("listener");

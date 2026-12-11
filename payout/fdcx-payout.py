@@ -301,6 +301,7 @@ def pplns_window(sharelog_dir, block_height, target_diff):
     accumulating share difficulty until the window sum reaches target_diff.
     Returns {address: accumulated_diff}, total_diff."""
     shares = []
+    gathered = 0.0
     height = block_height
     # keep descending until the window is full or we run out of history; the
     # `- MATURITY` floor stops a runaway walk if the window can't be filled.
@@ -308,10 +309,12 @@ def pplns_window(sharelog_dir, block_height, target_diff):
     while height >= floor:
         d = os.path.join(sharelog_dir, "%08x" % height)
         if os.path.isdir(d):
+            start = len(shares)
             shares.extend(read_accepted_shares(d))
+            gathered += sum(s[2] for s in shares[start:])
         height -= 1
         # cheap early-out: enough raw shares gathered to very likely cover N
-        if sum(s[2] for s in shares) >= target_diff and height < block_height - 1:
+        if gathered >= target_diff and height < block_height - 1:
             break
 
     shares.sort(key=lambda s: s[0], reverse=True)      # newest first

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(fdcxpool C CXX)
+project(fdcxpool VERSION 1.0.0 LANGUAGES C CXX)
 
 # Match the node/miner: build out-of-tree (cmake -S . -B build), Release by default.
 if(NOT CMAKE_BUILD_TYPE)
