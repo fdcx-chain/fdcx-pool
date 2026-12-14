@@ -23,7 +23,7 @@ stratum username (the `fdcx1…` address, `tfdcx1…` on testnet; the pool alrea
 the payee. Invalid usernames are validated out and the rest renormalised.
 
 **Balances carry forward** below `min_payout`; nothing is lost to rounding
-(largest-remainder split, integer satoshis).
+(largest-remainder split, integer fearcents).
 
 ## Requirements
 
@@ -150,7 +150,7 @@ Three durable records, most authoritative first:
    exactly which address got how much, permanent and public:
    `fdcx-cli -rpcwallet=<wallet> gettransaction <txid>` or the explorer.
 2. **`state_file` → `payouts[]`** — each run records
-   `{time, txid, count, total_sats, amounts{address: satoshis}}` (rolling last
+   `{time, txid, count, total_sats, amounts{address: fearcents}}` (rolling last
    200). This is the local proof of who was paid what, and when, tied to the
    txid. `blocks{}` shows each block `pending → distributed | orphaned` with its
    payee count (the newest 5000 are kept, pending ones always); `balances{}`

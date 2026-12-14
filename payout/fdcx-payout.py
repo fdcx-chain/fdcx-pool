@@ -33,7 +33,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-COIN = 100_000_000          # satoshis per FDCX (COIN in src/consensus/amount.h)
+COIN = 100_000_000          # fearcents per FDCX (COIN in src/consensus/amount.h)
 MATURITY = 100              # COINBASE_MATURITY (src/consensus/consensus.h)
 SPENDABLE = MATURITY + 1    # confirmations before the wallet spends a coinbase (wallet blocks-to-maturity)
 PAYOUT_HISTORY_KEEP = 200   # rolling cap on the payouts[] log in the state file
@@ -184,7 +184,7 @@ def load_state(path):
     else:
         state = {
             "blocks": {},      # blockhash -> {height, reward_sats, status, ...}
-            "balances": {},    # address   -> owed satoshis (below-threshold carry)
+            "balances": {},    # address   -> owed fearcents (below-threshold carry)
             "payouts": [],     # rolling log of sendmany results
         }
     state.setdefault("inflight", None)   # payout written before sendmany, cleared once its result is known
@@ -329,7 +329,7 @@ def pplns_window(sharelog_dir, block_height, target_diff):
 
 
 def distribute(reward_sats, fee_percent, per_addr, total_diff):
-    """Split reward across addresses by share weight, integer satoshis,
+    """Split reward across addresses by share weight, integer fearcents,
     largest-remainder rounding so the parts sum exactly to the spendable
     reward. Returns (credits{addr:sats}, fee_sats)."""
     fee_sats = int(reward_sats * fee_percent / 100.0)
@@ -340,7 +340,7 @@ def distribute(reward_sats, fee_percent, per_addr, total_diff):
     exact = {a: spendable * (d / total_diff) for a, d in per_addr.items()}
     floors = {a: int(v) for a, v in exact.items()}
     remainder = spendable - sum(floors.values())
-    # hand the leftover satoshis to the largest fractional parts
+    # hand the leftover fearcents to the largest fractional parts
     order = sorted(exact, key=lambda a: exact[a] - floors[a], reverse=True)
     for a in order[:remainder]:
         floors[a] += 1
@@ -679,7 +679,7 @@ def _apply_payout(state, due, txid, total):
         "txid": txid,
         "count": len(due),
         "total_sats": total,
-        "amounts": dict(due),                           # per-address breakdown (satoshis)
+        "amounts": dict(due),                           # per-address breakdown (fearcents)
     })
 
 

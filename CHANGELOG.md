@@ -58,7 +58,7 @@ piece is a lightweight **PPLNS payout layer** (ckpool's `ckdb` accounting daemon
   reward over the last-**N**-shares window read from the pool **sharelog** (`N = window_multiplier
   × network diff`; weight = accepted-share `diff`; payee = the sharelog `username`, i.e. the
   miner's address), and pays via `sendmany` once the coinbase reaches **101 confirmations**
-  (`min_confirmations`, never below 101, when the wallet can spend a coinbase; orphans pay nothing). Integer-satoshi largest-remainder split (sums exact), min-payout
+  (`min_confirmations`, never below 101, when the wallet can spend a coinbase; orphans pay nothing). Integer-fearcent largest-remainder split (sums exact), min-payout
   carry-forward, configurable operator fee, one-file atomic JSON state, and per-payout audit
   records (`payouts[].amounts`). Node address + sharelog dir are read from the pool's own
   config; the payout logs in with its own node login (`rpc_user`, `rpc_pass`), so the pool's
