@@ -1417,8 +1417,47 @@ out:
 }
 
 
+/* Grow a per-server flag array from old to total entries, new ones false. */
+static void grow_server_flags(bool **flags, const int old, const int total)
+{
+	bool *grown = ckzalloc(sizeof(bool) * total);
+
+	if (*flags) {
+		memcpy(grown, *flags, sizeof(bool) * old);
+		free(*flags);
+	}
+	*flags = grown;
+}
+
 /* Append an array of extra URLs to serverurl[], growing all the parallel
  * per-server flag arrays, and set the flag array *flags for each new entry. */
+static void append_serverurls(yyjson_val *arr_val, const char *name, bool **flags)
+{
+	int arr_size, old, i;
+
+	if (!arr_val)
+		return;
+	if (!yyjson_is_arr(arr_val)) {
+		LOGWARNING("Unable to parse %s entries as an array", name);
+		return;
+	}
+	arr_size = yyjson_arr_size(arr_val);
+	if (!arr_size)
+		return;
+	old = fdcxpool.serverurls;
+	fdcxpool.serverurls += arr_size;
+	fdcxpool.serverurl = ckrealloc(fdcxpool.serverurl, sizeof(char *) * fdcxpool.serverurls);
+	grow_server_flags(&fdcxpool.server_highdiff, old, fdcxpool.serverurls);
+	grow_server_flags(&fdcxpool.server_tls, old, fdcxpool.serverurls);
+	for (i = 0; i < arr_size; i++) {
+		yyjson_val *val = yyjson_arr_get(arr_val, i);
+
+		fdcxpool.serverurl[old + i] = NULL;
+		if (!_yyjson_get_string(&fdcxpool.serverurl[old + i], val, name))
+			LOGWARNING("Invalid %s entry number %d", name, i);
+		(*flags)[old + i] = true;
+	}
+}
 
 
 
@@ -1477,6 +1516,10 @@ static void parse_config(void)
 			fdcxpool.server_highdiff = ckzalloc(sizeof(bool));
 		}
 	}
+	/* TLS stratum servers go after the plain ones */
+	append_serverurls(yyjson_obj_get(json_conf, "tlsurl"), "tlsurl", &fdcxpool.server_tls);
+	yyjson_obj_get_string(&fdcxpool.tlscert, json_conf, "tlscert");
+	yyjson_obj_get_string(&fdcxpool.tlskey, json_conf, "tlskey");
 	yyjson_obj_get_double(&fdcxpool.mindiff, json_conf, "mindiff");
 	yyjson_obj_get_double(&fdcxpool.startdiff, json_conf, "startdiff");
 	yyjson_obj_get_double(&fdcxpool.highdiff, json_conf, "highdiff");
@@ -1629,6 +1672,8 @@ static void report_config(void)
 	printf("sendestimate = %d\n", fdcxpool.sendestimate);
 	printf("publicstats = %s\n", fdcxpool.publicstats ? fdcxpool.publicstats : "");
 	printf("zmqblock = %s\n", fdcxpool.zmqblock);
+	printf("tlscert = %s\n", fdcxpool.tlscert ? fdcxpool.tlscert : "");
+	printf("tlskey = %s\n", fdcxpool.tlskey ? fdcxpool.tlskey : "");
 
 	printf("fdcxds = %d\n", fdcxpool.btcds);
 	for (i = 0; i < fdcxpool.btcds; i++) {
@@ -1639,7 +1684,7 @@ static void report_config(void)
 
 	printf("serverurls = %d\n", fdcxpool.serverurls);
 	for (i = 0; i < fdcxpool.serverurls; i++) {
-		const char *kind = "sv1";
+		const char *kind = fdcxpool.server_tls && fdcxpool.server_tls[i] ? "sv1-tls" : "sv1";
 		bool highdiff;
 
 		/*
@@ -1837,11 +1882,13 @@ int main(int argc, char **argv)
 	 * duplicate entries within one family.
 	 */
 	for (i = 0; i < fdcxpool.serverurls; i++) {
-		const char *kind = "SV1";
+		const char *kind = fdcxpool.server_tls && fdcxpool.server_tls[i] ? "SV1 TLS" : "SV1";
 
 		LOGWARNING("Configured serverurl[%d]: %s (%s)",
 			   i, fdcxpool.serverurl[i] ? fdcxpool.serverurl[i] : "(null)",
 			   kind);
+		if (fdcxpool.server_tls && fdcxpool.server_tls[i] && (!fdcxpool.tlscert || !fdcxpool.tlskey))
+			quit(1, "tlsurl %s needs tlscert and tlskey in the config", fdcxpool.serverurl[i]);
 	}
 	if (!fdcxpool.zmqblock)
 		fdcxpool.zmqblock = "tcp://127.0.0.1:28332";

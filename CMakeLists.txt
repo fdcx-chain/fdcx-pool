@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(fdcxpool VERSION 1.0.0 LANGUAGES C CXX)
+project(fdcxpool VERSION 1.1.0 LANGUAGES C CXX)
 
 # Match the node/miner: build out-of-tree (cmake -S . -B build), Release by default.
 if(NOT CMAKE_BUILD_TYPE)
@@ -27,6 +27,8 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/fdcx-hash ${CMAKE_BINARY_DIR}/fdcxh
 
 # ---- required + optional system libs ------------------------------------------
 find_package(Threads REQUIRED)
+# OpenSSL: TLS stratum servers (tlsurl), TLS 1.3 needs 1.1.1 or newer.
+find_package(OpenSSL 1.1.1 REQUIRED)
 find_library(RT_LIB rt)
 find_library(M_LIB m)
 
@@ -55,7 +57,7 @@ add_executable(fdcxpool
 	src/yyjson.c src/yyjson_util.c src/fdcx_pow.cpp)
 target_include_directories(fdcxpool PRIVATE ${FDCX_INCLUDES})
 set_target_properties(fdcxpool PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-target_link_libraries(fdcxpool fdcxpool_lib FDCXHash Threads::Threads ${M_LIB} ${RT_LIB})
+target_link_libraries(fdcxpool fdcxpool_lib FDCXHash OpenSSL::SSL OpenSSL::Crypto Threads::Threads ${M_LIB} ${RT_LIB})
 if(HAVE_ZMQ_H)
 	target_include_directories(fdcxpool PRIVATE ${ZMQ_INCLUDE_DIR})
 	target_link_libraries(fdcxpool ${ZMQ_LIB})

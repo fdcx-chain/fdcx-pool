@@ -13,8 +13,12 @@
 #include <netinet/in.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <string.h>
 #include <unistd.h>
+
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 
 #include "fdcxpool.h"
 #include "libfdcxpool.h"
@@ -84,6 +88,16 @@ struct client_instance {
 	 * modified under the owning csender's lock. */
 	int64_t queued_bytes;
 
+	/* TLS session of a client of a tlsurl server, NULL on plain servers.
+	 * The event worker reads and the sender writes, tls_lock keeps them
+	 * apart. Freed only when the client is recycled, so a holder of a
+	 * reference can always use it. */
+	SSL *ssl;
+	mutex_t tls_lock;
+	/* The session needs the socket writable to go on (handshake) */
+	bool tls_want_write;
+	/* Version and cipher of the finished handshake are logged */
+	bool tls_logged;
 };
 
 struct sender_send {
@@ -146,6 +160,15 @@ struct connector_data {
 
 	/* Have we given the warning about inability to raise sendbuf size */
 	bool wmem_warn;
+
+	/* TLS context of new clients of tlsurl servers, NULL without them.
+	 * Only the receiver thread makes sessions and swaps it; a session
+	 * keeps its own reference, so the old one goes when its last client
+	 * does. The times are of the files it was loaded from. */
+	SSL_CTX *tls_ctx;
+	time_t tls_certtime;
+	time_t tls_keytime;
+	time_t tls_checked;
 };
 
 typedef struct connector_data cdata_t;
@@ -217,6 +240,11 @@ static client_instance_t *recruit_client(cdata_t *cdata)
 
 static void __recycle_client(cdata_t *cdata, client_instance_t *client)
 {
+	/* No reference is left, so neither thread uses the session */
+	if (client->ssl) {
+		SSL_free(client->ssl);
+		mutex_destroy(&client->tls_lock);
+	}
 	dealloc(client->buf);
 	memset(client, 0, sizeof(client_instance_t));
 	client->id = -1;
@@ -241,6 +269,201 @@ int64_t connector_newclientid(void)
 	ret = cdata->client_ids++;
 	ck_wunlock(&cdata->lock);
 
+	return ret;
+}
+
+/* Last OpenSSL error of this thread as text, for the log */
+static const char *tls_error_text(char *buf, const size_t len)
+{
+	unsigned long err = ERR_get_error();
+
+	if (!err)
+		return "no reason given";
+	ERR_error_string_n(err, buf, len);
+	ERR_clear_error();
+	return buf;
+}
+
+/* Modification time of a file, 0 when it can not be read */
+static time_t file_mtime(const char *path)
+{
+	struct stat st;
+
+	if (stat(path, &st))
+		return 0;
+	return st.st_mtime;
+}
+
+/* Context of the TLS servers from tlscert and tlskey: TLS 1.3 only, no
+ * session resumption (miners keep one connection), partial writes like the
+ * plain sockets. NULL with a logged reason when the files do not fit. */
+static SSL_CTX *tls_load_ctx(void)
+{
+	char err[256];
+	SSL_CTX *ctx;
+
+	ERR_clear_error();
+	ctx = SSL_CTX_new(TLS_server_method());
+	if (unlikely(!ctx)) {
+		LOGWARNING("TLS context could not be made: %s", tls_error_text(err, sizeof(err)));
+		return NULL;
+	}
+	SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+	SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER |
+			 SSL_MODE_RELEASE_BUFFERS);
+	SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
+	SSL_CTX_set_num_tickets(ctx, 0);
+	if (SSL_CTX_use_certificate_chain_file(ctx, fdcxpool.tlscert) != 1) {
+		LOGWARNING("TLS certificate %s could not be loaded: %s", fdcxpool.tlscert,
+			   tls_error_text(err, sizeof(err)));
+		goto fail;
+	}
+	if (SSL_CTX_use_PrivateKey_file(ctx, fdcxpool.tlskey, SSL_FILETYPE_PEM) != 1) {
+		LOGWARNING("TLS key %s could not be loaded: %s", fdcxpool.tlskey,
+			   tls_error_text(err, sizeof(err)));
+		goto fail;
+	}
+	if (SSL_CTX_check_private_key(ctx) != 1) {
+		LOGWARNING("TLS key %s does not fit certificate %s: %s", fdcxpool.tlskey,
+			   fdcxpool.tlscert, tls_error_text(err, sizeof(err)));
+		goto fail;
+	}
+	return ctx;
+fail:
+	SSL_CTX_free(ctx);
+	return NULL;
+}
+
+/* Seconds between looks at the certificate files */
+#define TLS_RELOAD_CHECK 60
+
+/* Receiver thread, once a second: a renewed certificate or key is used for
+ * new clients, connected ones keep the session they have. A pair that does
+ * not load yet (one file copied, the other not) is tried again next time. */
+static void tls_check_reload(cdata_t *cdata, const time_t now_t)
+{
+	time_t certtime, keytime;
+	SSL_CTX *ctx;
+
+	if (!cdata->tls_ctx || now_t - cdata->tls_checked < TLS_RELOAD_CHECK)
+		return;
+	cdata->tls_checked = now_t;
+	certtime = file_mtime(fdcxpool.tlscert);
+	keytime = file_mtime(fdcxpool.tlskey);
+	if (certtime == cdata->tls_certtime && keytime == cdata->tls_keytime)
+		return;
+	ctx = tls_load_ctx();
+	if (!ctx) {
+		LOGWARNING("TLS certificate files changed but do not load, new clients keep the old one");
+		return;
+	}
+	SSL_CTX_free(cdata->tls_ctx);
+	cdata->tls_ctx = ctx;
+	cdata->tls_certtime = certtime;
+	cdata->tls_keytime = keytime;
+	LOGWARNING("TLS certificate %s loaded again for new clients", fdcxpool.tlscert);
+}
+
+/* Server side TLS session on a new socket, the handshake runs with the reads */
+static SSL *tls_new_session(cdata_t *cdata, const int fd)
+{
+	char err[256];
+	SSL *ssl;
+
+	ERR_clear_error();
+	ssl = SSL_new(cdata->tls_ctx);
+	if (unlikely(!ssl)) {
+		LOGWARNING("TLS session could not be made: %s", tls_error_text(err, sizeof(err)));
+		return NULL;
+	}
+	if (unlikely(SSL_set_fd(ssl, fd) != 1)) {
+		LOGWARNING("TLS session could not take socket %d: %s", fd, tls_error_text(err, sizeof(err)));
+		SSL_free(ssl);
+		return NULL;
+	}
+	SSL_set_accept_state(ssl);
+	return ssl;
+}
+
+/* Decrypted bytes of a TLS client like read(): count, 0 when nothing more
+ * can be read now, -1 when the session closed or failed, logged here. Runs
+ * the handshake too, which may need the socket writable (tls_want_write). */
+static int tls_read(client_instance_t *client, char *buf, const int len)
+{
+	char err[256];
+	int ret, sslerr;
+
+	mutex_lock(&client->tls_lock);
+	ERR_clear_error();
+	errno = 0;
+	ret = SSL_read(client->ssl, buf, len);
+	sslerr = ret > 0 ? SSL_ERROR_NONE : SSL_get_error(client->ssl, ret);
+	client->tls_want_write = sslerr == SSL_ERROR_WANT_WRITE;
+	if (ret > 0 && unlikely(!client->tls_logged)) {
+		client->tls_logged = true;
+		LOGINFO("Client id %"PRId64" %s speaks %s with %s", client->id, client->address_name,
+			SSL_get_version(client->ssl), SSL_get_cipher_name(client->ssl));
+	}
+	switch (sslerr) {
+		case SSL_ERROR_NONE:
+			break;
+		case SSL_ERROR_WANT_READ:
+		case SSL_ERROR_WANT_WRITE:
+			ret = 0;
+			break;
+		case SSL_ERROR_ZERO_RETURN:
+			LOGINFO("Client id %"PRId64" fd %d closed its TLS session", client->id, client->fd);
+			ret = -1;
+			break;
+		case SSL_ERROR_SYSCALL:
+			LOGINFO("Client id %"PRId64" fd %d disconnected during TLS read errno %d %s",
+				client->id, client->fd, errno, errno ? strerror(errno) : "");
+			ret = -1;
+			break;
+		default:
+			/* A plain stratum client on a TLS port lands here too */
+			LOGINFO("Client id %"PRId64" fd %d %s TLS failed: %s", client->id, client->fd,
+				client->address_name, tls_error_text(err, sizeof(err)));
+			ret = -1;
+			break;
+	}
+	mutex_unlock(&client->tls_lock);
+	return ret;
+}
+
+/* Encrypted write of a TLS client like write(): count, 0 when the socket or
+ * the handshake can take nothing now, -1 with errno set when the session
+ * failed. */
+static int tls_write(client_instance_t *client, const char *buf, const int len)
+{
+	char err[256];
+	int ret, sslerr;
+
+	mutex_lock(&client->tls_lock);
+	ERR_clear_error();
+	errno = 0;
+	ret = SSL_write(client->ssl, buf, len);
+	sslerr = ret > 0 ? SSL_ERROR_NONE : SSL_get_error(client->ssl, ret);
+	switch (sslerr) {
+		case SSL_ERROR_NONE:
+			break;
+		case SSL_ERROR_WANT_READ:
+		case SSL_ERROR_WANT_WRITE:
+			ret = 0;
+			break;
+		case SSL_ERROR_SYSCALL:
+			if (!errno)
+				errno = ECONNRESET;
+			ret = -1;
+			break;
+		default:
+			LOGINFO("Client id %"PRId64" fd %d TLS write failed: %s", client->id, client->fd,
+				tls_error_text(err, sizeof(err)));
+			errno = EPROTO;
+			ret = -1;
+			break;
+	}
+	mutex_unlock(&client->tls_lock);
 	return ret;
 }
 
@@ -329,8 +552,18 @@ static int accept_client(cdata_t *cdata, const int epfd, const uint64_t server)
 	keep_sockalive(fd);
 	noblock_socket(fd);
 
-	LOGINFO("Connected new client %d on socket %d to %d active clients from %s:%d",
-		cdata->nfds, fd, no_clients, client->address_name, port);
+	if (fdcxpool.server_tls && fdcxpool.server_tls[server]) {
+		client->ssl = tls_new_session(cdata, fd);
+		if (unlikely(!client->ssl)) {
+			Close(fd);
+			recycle_client(cdata, client);
+			return 0;
+		}
+		mutex_init(&client->tls_lock);
+	}
+
+	LOGINFO("Connected new client %d on socket %d to %d active clients from %s:%d%s",
+		cdata->nfds, fd, no_clients, client->address_name, port, client->ssl ? " (TLS)" : "");
 
 
 	ck_wlock(&cdata->lock);
@@ -483,8 +716,14 @@ retry:
 			client->id, client->fd);
 		return false;
 	}
-	/* This read call is non-blocking since the socket is set to O_NOBLOCK */
-	ret = read(client->fd, client->buf + client->bufofs, MAX_MSGSIZE);
+	/* TLS sessions log their own end, 0 there is "nothing more now" */
+	if (client->ssl) {
+		ret = tls_read(client, client->buf + client->bufofs, MAX_MSGSIZE);
+		if (ret < 1)
+			return !ret;
+	} else
+		/* This read call is non-blocking since the socket is set to O_NOBLOCK */
+		ret = read(client->fd, client->buf + client->bufofs, MAX_MSGSIZE);
 	if (ret < 1) {
 		if (likely(errno == EAGAIN || errno == EWOULDBLOCK || !ret))
 			return true;
@@ -597,8 +836,9 @@ static void client_event_processor(struct epoll_event *event)
 		goto outnoclient;
 	}
 	/* We can have both messages and read hang ups so process the
-	 * message first. */
-	if (likely(events & EPOLLIN)) {
+	 * message first. EPOLLOUT comes only to a TLS handshake that waited
+	 * for the socket to become writable. */
+	if (likely(events & (EPOLLIN | EPOLLOUT))) {
 		/* Rearm the client for epoll events if we have successfully
 		 * parsed a message from it */
 		if (unlikely(!parse_client_msg(cdata, client))) {
@@ -635,6 +875,8 @@ out:
 		/* Rearm the fd in the epoll list if it's still active */
 		event->data.u64 = id;
 		event->events = EPOLLIN | EPOLLRDHUP | EPOLLONESHOT;
+		if (unlikely(client->tls_want_write))
+			event->events |= EPOLLOUT;
 		epoll_ctl(cdata->epfd, EPOLL_CTL_MOD, client->fd, event);
 	}
 	dec_instance_ref(cdata, client);
@@ -768,6 +1010,7 @@ static void *receiver(void *arg)
 		if (now_t != last_reap) {
 			last_reap = now_t;
 			reap_idle_clients(cdata);
+			tls_check_reload(cdata, now_t);
 		}
 		if (unlikely(ret < 1)) {
 			if (unlikely(ret == -1)) {
@@ -820,7 +1063,12 @@ static bool send_sender_send(cdata_t *cdata, sender_send_t *sender_send)
 		client->sendbufsize = set_sendbufsize(client->fd, sender_send->len);
 
 	while (sender_send->len) {
-		int ret = write(client->fd, sender_send->buf + sender_send->ofs, sender_send->len);
+		int ret;
+
+		if (client->ssl)
+			ret = tls_write(client, sender_send->buf + sender_send->ofs, sender_send->len);
+		else
+			ret = write(client->fd, sender_send->buf + sender_send->ofs, sender_send->len);
 
 		if (ret < 1) {
 			/* Invalidate clients that block for more than 60 seconds */
@@ -1251,10 +1499,24 @@ void *connector(void *arg)
 	/* serverurls always set in main: explicit SV1 and/or SV2, or one default SV1. */
 	cdata->serverfd = ckalloc(sizeof(int *) * fdcxpool.serverurls);
 
+	/* TLS servers need their certificate before any client comes */
+	for (i = 0; i < fdcxpool.serverurls; i++) {
+		if (!fdcxpool.server_tls || !fdcxpool.server_tls[i])
+			continue;
+		cdata->tls_ctx = tls_load_ctx();
+		if (!cdata->tls_ctx)
+			goto out;
+		cdata->tls_certtime = file_mtime(fdcxpool.tlscert);
+		cdata->tls_keytime = file_mtime(fdcxpool.tlskey);
+		cdata->tls_checked = time(NULL);
+		LOGWARNING("TLS certificate %s loaded, TLS 1.3", fdcxpool.tlscert);
+		break;
+	}
+
 	for (i = 0; i < fdcxpool.serverurls; i++) {
 		char oldurl[INET6_ADDRSTRLEN], oldport[8];
 		char *serverurl = fdcxpool.serverurl[i];
-		const char *kind = "SV1";
+		const char *kind = fdcxpool.server_tls && fdcxpool.server_tls[i] ? "SV1 TLS" : "SV1";
 		int port;
 
 		if (!url_from_serverurl(serverurl, newurl, newport)) {

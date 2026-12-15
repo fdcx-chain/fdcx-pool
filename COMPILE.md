@@ -14,11 +14,12 @@ the `fdcx-hash` submodule). SHA-256 is portable C, used only for merkle roots / 
 ## Dependencies (Debian/Ubuntu)
 
 ```bash
-sudo apt install build-essential cmake libzmq3-dev
+sudo apt install build-essential cmake libssl-dev libzmq3-dev
 ```
 
 - **cmake** — the build system; it also builds the `fdcx-hash` submodule (FDCXHash, the PoW) as a static
   lib and links it (single source of truth with the node — no vendored copy).
+- **libssl-dev** — OpenSSL 1.1.1 or newer, for the TLS 1.3 stratum servers (`tlsurl`).
 - **libzmq3-dev** — optional, for `zmqblock` fast block notifications from `fdcxd`.
 
 ## Build
@@ -76,7 +77,9 @@ For testnet start from `fdcx-testnet.conf` instead (a `tfdcx1…` address from
 
 Config keys are FDCX-named: `fdcxd` (node RPC array), `fdcxaddress` (payout), `fdcxsig`.
 Stratum listens on `3330` (mainnet) / `13330` (testnet); node RPC (`3328`/`13328`) stays
-localhost. **Solo mode is the `-B` CLI flag** (not a config key). See `fdcx-testnet.conf`'s
+localhost. TLS 1.3 stratum is `tlsurl` (`3331` / `13331`) with `tlscert` and `tlskey`, PEM files the
+pool user can read (a Let's Encrypt `fullchain.pem` and `privkey.pem` copy); a renewed pair is
+loaded for new miners within a minute, no restart. **Solo mode is the `-B` CLI flag** (not a config key). See `fdcx-testnet.conf`'s
 inline notes for the full option list.
 
 **ZMQ fast block-notify (optional, needs `libzmq3-dev` at build time).** For it to work,
@@ -93,9 +96,11 @@ harm, just slower to notice new blocks.
 
 Miners connect with:
 ```bash
+fdcxminer -P stratum+tls://<fdcx1 address>@<pool host>:3331
+# without TLS (older miners)
 fdcxminer -P stratum+tcp://<fdcx1 address>@<pool host>:3330
 # testnet
-fdcxminer -P stratum+tcp://<tfdcx1 address>@<pool host>:13330
+fdcxminer -P stratum+tls://<tfdcx1 address>@<pool host>:13331
 ```
 
 ## Run as a service

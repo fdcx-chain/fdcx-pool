@@ -4,6 +4,14 @@ Notable changes in **fdcxpool** relative to upstream **ckpool** (© Con Kolivas,
 Upstream ckpool's own history is preserved verbatim in [ChangeLog](ChangeLog); this file
 records only what the FDCX fork adds, changes, and removes.
 
+## [1.1.0] - 2026-12-15
+
+### Added
+- **TLS 1.3 stratum:** `tlsurl` listens for miners with `stratum+tls://` (3331 mainnet, 13331
+  testnet) next to the plain `serverurl` ports, with the PEM files `tlscert` and `tlskey`. A
+  renewed certificate is loaded for new miners within a minute, no restart. Needs OpenSSL
+  (`libssl-dev`) to build.
+
 ## [1.0.0] - 2026-12-11
 
 FDCX is a Bitcoin-fork PoW coin, so ckpool's block/coinbase/merkle/stratum/GBT

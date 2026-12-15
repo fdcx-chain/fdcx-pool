@@ -262,6 +262,9 @@ struct fdcxpool_instance {
 	char **serverurl; // Array of URLs to bind our server/proxy to
 	int serverurls; // Number of server bindings
 	bool *server_highdiff; // If this server is highdiff
+	bool *server_tls; // If this server speaks TLS (tlsurl entries)
+	char *tlscert; // PEM certificate chain of the TLS servers
+	char *tlskey; // PEM private key of the TLS servers
 	int update_interval; // Seconds between stratum updates
 
 	uint32_t version_mask; // Bits which set to true means allow miner to modify those bits
