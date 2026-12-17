@@ -12,6 +12,7 @@ records only what the FDCX fork adds, changes, and removes.
 - Shares over the rate of a miner are answered before the share queue, stale shares count in a run of bad shares
 - `dropidle` 3600 in the example configs
 - Payout: wallet transactions are read page by page back to the last run
+- Stratum on IPv6: a `[::]` entry in `serverurl` and `tlsurl` takes IPv6 miners only, next to `0.0.0.0` for IPv4
 
 ## [1.1.0] - 2026-12-15
 

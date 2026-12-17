@@ -702,6 +702,11 @@ int bind_socket(char *url, char *port)
 		goto out;
 	}
 	setsockopt(sockd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+	/* An IPv6 listen ("[::]:3330") takes IPv6 miners only, IPv4 miners come in on its own
+	 * "0.0.0.0:3330" entry with their plain address, whatever net.ipv6.bindv6only says */
+	if (p->ai_family == AF_INET6 &&
+	    setsockopt(sockd, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof(on)) < 0)
+		LOGWARNING("Failed to set IPv6 only on socket for %s:%s", url, port);
 	ret = bind(sockd, p->ai_addr, p->ai_addrlen);
 	if (ret < 0) {
 		LOGWARNING("Failed to bind socket for %s:%s", url, port);

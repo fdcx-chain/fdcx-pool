@@ -16,7 +16,7 @@ the pool + solo (`-B`) talking to a local `fdcxd` over `getblocktemplate` RPC.
 See **[COMPILE.md](COMPILE.md)** — dependencies, the out-of-tree build, the systemd unit, and
 the KAT. In short: build under `build/`, point it at a synced `fdcxd` on localhost RPC, and run
 `./src/fdcxpool -c my.conf` (stratum on `:3330` mainnet / `:13330` testnet, TLS 1.3 stratum
-on `:3331` / `:13331` with `tlsurl`).
+on `:3331` / `:13331` with `tlsurl`; IPv6 with a `[::]` entry next to `0.0.0.0` in both).
 
 Config keys are FDCX-named: **`fdcxd`** (node RPC array), **`fdcxaddress`** (payout),
 **`fdcxsig`**. Solo mode is the **`-B`** CLI flag. `fdcxpool.conf` is the mainnet example,
