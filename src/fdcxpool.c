@@ -1877,9 +1877,8 @@ int main(int argc, char **argv)
 			   fdcxpool.serverurl[0]);
 	}
 	/*
-	 * Fail early if two listens would bind the same host:port (or the same
-	 * port with a wildcard 0.0.0.0/:: host). Covers SV1 vs SV2 vs JD and
-	 * duplicate entries within one family.
+	 * Log every listen and fail early when a TLS listen has no certificate
+	 * or key. A port that can not be bound fails later in the connector.
 	 */
 	for (i = 0; i < fdcxpool.serverurls; i++) {
 		const char *kind = fdcxpool.server_tls && fdcxpool.server_tls[i] ? "SV1 TLS" : "SV1";
