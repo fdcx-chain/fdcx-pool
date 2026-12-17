@@ -37,11 +37,14 @@ COIN = 100_000_000          # fearcents per FDCX (COIN in src/consensus/amount.h
 MATURITY = 100              # COINBASE_MATURITY (src/consensus/consensus.h)
 SPENDABLE = MATURITY + 1    # confirmations before the wallet spends a coinbase (wallet blocks-to-maturity)
 PAYOUT_HISTORY_KEEP = 200   # rolling cap on the payouts[] log in the state file
-WALLET_TX_LOOK = 1000       # wallet transactions discover_blocks and resolve_inflight read
+WALLET_TX_LOOK = 1000       # wallet transactions per listtransactions page
+# pages are read back to this long before the time asked for: a wallet entry's time is the time
+# it was seen or its block's time, so its order and its time can differ a little
+WALLET_TX_MARGIN = 7200
 # found blocks kept in the state file (pending ones always stay). A removed block must never
-# come back through discover_blocks as new, or it would be paid twice: with 5000 newer blocks
-# kept, it is older than the last WALLET_TX_LOOK wallet transactions.
-BLOCKS_KEEP = 5 * WALLET_TX_LOOK
+# come back through discover_blocks as new, or it would be paid twice: its height is at or under
+# "pruned_height", which discover_blocks skips.
+BLOCKS_KEEP = 5000
 # a balance under min_payout with no new credit for this long is paid anyway, then its entry is gone
 IDLE_PAY_SECS = 7 * 86400
 # an idle balance under this is too small to send (output dust plus its part of the fee): dropped
@@ -229,6 +232,7 @@ def prune_blocks(state):
     removed = 0
     for bh in newest[BLOCKS_KEEP:]:
         if blocks[bh].get("status") != "pending":
+            state["pruned_height"] = max(state.get("pruned_height", 0), blocks[bh]["height"])
             del blocks[bh]
             removed += 1
     if removed:
@@ -360,10 +364,27 @@ def log(msg):
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}", flush=True)
 
 
+def wallet_txs(rpc, since):
+    """Wallet transactions, newest first page by page, until a page reaches WALLET_TX_MARGIN before
+    since (Unix time), so any number of newer transactions never hides an older one. since None:
+    the newest page only."""
+    txs = []
+    skip = 0
+    while True:
+        page = rpc.call("listtransactions", ["*", WALLET_TX_LOOK, skip, True], wallet=True)
+        txs.extend(page)
+        if since is None or len(page) < WALLET_TX_LOOK:
+            return txs
+        if min(t.get("time", 0) for t in page) < since - WALLET_TX_MARGIN:
+            return txs
+        skip += WALLET_TX_LOOK
+
+
 def discover_blocks(rpc, state):
     """Record every coinbase reward the pool wallet has mined. Confirmations
     and orphan status are refreshed on each run from the wallet itself."""
-    txs = rpc.call("listtransactions", ["*", WALLET_TX_LOOK, 0, True], wallet=True)
+    started = int(time.time())
+    txs = wallet_txs(rpc, state.get("scan_time"))
     for tx in txs:
         if tx.get("category") not in ("immature", "generate", "orphan"):
             continue
@@ -377,6 +398,8 @@ def discover_blocks(rpc, state):
         if height is None:
             height = rpc.call("getblock", [bh])["height"]
         reward_sats = int(round(tx["amount"] * COIN))
+        if blk is None and height <= state.get("pruned_height", 0):
+            continue                          # finished and removed from the state file
         if blk is None:
             state["blocks"][bh] = {
                 "height": height,
@@ -386,6 +409,8 @@ def discover_blocks(rpc, state):
             }
             log(f"found block {height} reward {sats_to_str(reward_sats)} "
                 f"({tx.get('confirmations', 0)} conf)")
+    # note: saved with the blocks found, the next run reads back to here
+    state["scan_time"] = started
 
 
 def mature_blocks(rpc, cfg, state):
@@ -691,7 +716,7 @@ def resolve_inflight(rpc, cfg, state):
         return True
     comment = "fdcx-payout " + inflight["id"]
     try:
-        txs = rpc.call("listtransactions", ["*", WALLET_TX_LOOK, 0, True], wallet=True)
+        txs = wallet_txs(rpc, inflight.get("time", 0))
     except Exception as e:
         log(f"payout {inflight['id']}: wallet not readable, nothing is paid until it is ({e})")
         return False

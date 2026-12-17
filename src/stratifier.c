@@ -59,6 +59,13 @@
  * it comes back with its next share. Same week the workers of a user are kept. */
 #define USER_KEEP_SECS (7 * 86400)
 
+/* FDCX: a worker or user record without a connection is freed once it is of no more use: no share
+ * ever and USER_IDLE_SECS since its last authorise, or no share for USER_KEEP_SECS. A user keeps at
+ * most WORKERS_MAX worker names at a time. */
+#define USER_IDLE_SECS 600
+#define WORKERS_MAX 1000
+#define WORKERNAME_MAX 128 /* longest workername authorised: address, dot and rig name */
+
 static mutex_t pubstats_lock;
 static yyjson_doc *pubstats_doc; /* last read publicstats, NULL until read */
 static time_t pubstats_checked; /* second of the last mtime check */
@@ -196,6 +203,8 @@ struct user_instance {
 
 	bool authorised; /* Has this username ever been authorised? */
 	bool file_removed; /* FDCX: idle, logs/users file deleted (statsupdate only) */
+	time_t last_seen; /* FDCX: last found or made for an authorise or a lookup, under instance lock */
+	int worker_records; /* FDCX: worker names kept, at most WORKERS_MAX */
 	time_t auth_time;
 	time_t failed_authtime; /* Last time this username failed to authorise */
 	int auth_backoff; /* How long to reject any auth attempts since last failure */
@@ -232,6 +241,7 @@ struct worker_instance {
 
 	bool idle;
 	bool notified_idle;
+	time_t last_seen; /* FDCX: last found or made for an authorise or a lookup, under instance lock */
 };
 
 typedef struct stratifier_data sdata_t;
@@ -3168,7 +3178,7 @@ static void decay_user(user_instance_t *user, double diff, tv_t *now_t)
 
 static user_instance_t *get_create_user(sdata_t *sdata, const char *username, bool *new_user);
 static worker_instance_t *get_create_worker(sdata_t *sdata, user_instance_t *user,
-					    const char *workername, bool *new_worker);
+					    const char *workername, bool *new_worker, const bool limited);
 
 /* Load the statistics of and create all known users at startup */
 static void read_userstats(sdata_t *sdata, int tvsec_diff)
@@ -3289,7 +3299,7 @@ static void read_userstats(sdata_t *sdata, int tvsec_diff)
 				LOGWARNING("Invalid workername in read_userstats %s", workername);
 				continue;
 			}
-			worker = get_create_worker(sdata, user, workername, &new_worker);
+			worker = get_create_worker(sdata, user, workername, &new_worker, false);
 			if (unlikely(!new_worker)) {
 				LOGWARNING("Duplicate worker in read_userstats %s", workername);
 				continue;
@@ -3366,6 +3376,9 @@ static user_instance_t *__get_create_user(sdata_t *sdata, const char *username,
 			*new_user = true;
 		}
 	}
+	/* FDCX: a user in use is not freed (prune_users) */
+	if (likely(user))
+		user->last_seen = time(NULL);
 	ck_wunlock(&sdata->instance_lock);
 
 	if (unlikely(full)) {
@@ -3394,6 +3407,7 @@ static worker_instance_t *__create_worker(user_instance_t *user, const char *wor
 	worker->workername = strdup(workername);
 	worker->user_instance = user;
 	DL_APPEND(user->worker_instances, worker);
+	user->worker_records++;
 	worker->start_time = time(NULL);
 	return worker;
 }
@@ -3412,20 +3426,32 @@ static worker_instance_t *__get_worker(user_instance_t *user, const char *worker
 }
 
 /* Find worker amongst a user's workers by workername or create one if it
- * doesn't yet exist. */
+ * doesn't yet exist. When limited is set, refuse to create one once the user
+ * has WORKERS_MAX and return NULL instead (reached from mining.authorize). */
 static worker_instance_t *get_create_worker(sdata_t *sdata, user_instance_t *user,
-					    const char *workername, bool *new_worker)
+					    const char *workername, bool *new_worker, const bool limited)
 {
 	worker_instance_t *worker;
+	bool full = false;
 
 	ck_wlock(&sdata->instance_lock);
 	worker = __get_worker(user, workername);
 	if (!worker) {
-		worker = __create_worker(user, workername);
-		*new_worker = true;
+		if (unlikely(limited && user->worker_records >= WORKERS_MAX))
+			full = true;
+		else {
+			worker = __create_worker(user, workername);
+			*new_worker = true;
+		}
 	}
+	/* FDCX: a worker in use is not freed (prune_users) */
+	if (likely(worker))
+		worker->last_seen = time(NULL);
 	ck_wunlock(&sdata->instance_lock);
 
+	if (unlikely(full))
+		LOGNOTICE("Refusing worker %s, user %s has %d worker names", workername,
+			  user->username, WORKERS_MAX);
 	return worker;
 }
 
@@ -3433,14 +3459,14 @@ static worker_instance_t *get_worker(sdata_t *sdata, user_instance_t *user, cons
 {
 	bool dummy = false;
 
-	return get_create_worker(sdata, user, workername, &dummy);
+	return get_create_worker(sdata, user, workername, &dummy, false);
 }
 
 /* This simply strips off the first part of the workername and matches it to a
  * user or creates a new one. Needs to be entered with client holding a ref
- * count. */
+ * count. NULL with the reason in why when the user or worker is refused. */
 static user_instance_t *generate_user(stratum_instance_t *client,
-				      const char *workername)
+				      const char *workername, const char **why)
 {
 	char *base_username = strdupa(workername), *username;
 	bool new_user = false, new_worker = false;
@@ -3458,9 +3484,15 @@ static user_instance_t *generate_user(stratum_instance_t *client,
 
 	/* Limited: this is reached directly from mining.authorize. */
 	user = __get_create_user(sdata, username, &new_user, true);
-	if (unlikely(!user))
+	if (unlikely(!user)) {
+		*why = "Pool user limit reached";
 		return NULL;
-	worker = get_create_worker(sdata, user, workername, &new_worker);
+	}
+	worker = get_create_worker(sdata, user, workername, &new_worker, true);
+	if (unlikely(!worker)) {
+		*why = "Too many worker names for this address, use one of the names in use";
+		return NULL;
+	}
 
 	/* Create one worker instance for combined data from workers of the
 	 * same name */
@@ -3539,7 +3571,7 @@ static bool parse_authorise(stratum_instance_t *client, yyjson_mut_val *params_v
 			    yyjson_mut_doc **err_doc)
 {
 	user_instance_t *user;
-	const char *buf, *pass;
+	const char *buf, *pass, *p, *why = NULL;
 	bool ret = false;
 	int arr_size;
 	ts_t now;
@@ -3574,10 +3606,28 @@ static bool parse_authorise(stratum_instance_t *client, yyjson_mut_val *params_v
 		*err_doc = yyjson_string("Invalid character in username");
 		goto out;
 	}
+	/* FDCX: the workername goes into logs, the share log and messages to all miners: no control
+	 * characters, and not longer than an address with a rig name */
+	if (strlen(buf) > WORKERNAME_MAX) {
+		LOGNOTICE("Client %s %s workername longer than %d bytes refused", client->identity,
+			  client->address, WORKERNAME_MAX);
+		*err_doc = yyjson_string("Workername too long");
+		goto out;
+	}
+	for (p = buf; *p; p++) {
+		if ((unsigned char)*p < 0x20 || *p == 0x7f)
+			break;
+	}
+	if (*p) {
+		LOGNOTICE("Client %s %s workername with a control character refused", client->identity,
+			  client->address);
+		*err_doc = yyjson_string("Invalid character in workername");
+		goto out;
+	}
 	pass = yyjson_mut_get_str(yyjson_mut_arr_get(params_val, 1));
-	user = generate_user(client, buf);
+	user = generate_user(client, buf, &why);
 	if (unlikely(!user)) {
-		*err_doc = yyjson_string("Pool user limit reached");
+		*err_doc = yyjson_string(why);
 		client->dropped = true;
 		goto out;
 	}
@@ -4212,13 +4262,6 @@ static bool parse_submit(stratum_instance_t *client, yyjson_mut_val *params_val,
 
 	share = true;
 
-	/* FDCX: more than SHARE_RATE_MAX shares a second from one client are dropped before any
-	 * work, nothing is hashed or written to the share log for them */
-	if (share_too_fast(client, now_t)) {
-		err = SE_TOO_FAST;
-		goto out;
-	}
-
 	if (unlikely(!sdata->current_workbase)) {
 		err = SE_NO_WORKBASE;
 		*err_code = err;
@@ -4394,9 +4437,10 @@ out:
 
 	/* FDCX: an honest miner checks each share against the target before sending; a run of bad
 	 * ones (above target, repeat, ntime, malformed) disconnects at once instead of after minutes
-	 * of hashing. Stale shares after a block change, unknown jobs (cost no hash) and shares over
-	 * the rate do not count, an accepted share ends the run. */
-	if (err == SE_HIGH_DIFF || err == SE_DUPE || err == SE_NTIME_INVALID ||
+	 * of hashing. Stale shares count too: a miner switches to the new job at a block change, so
+	 * only a few are on their way then. Unknown jobs (cost no hash) do not count, an accepted
+	 * share ends the run. */
+	if (err == SE_HIGH_DIFF || err == SE_DUPE || err == SE_NTIME_INVALID || err == SE_STALE ||
 	    err == SE_INVALID_VERSION_MASK || err < SE_NONE) {
 		if (__atomic_add_fetch(&client->bad_row, 1, __ATOMIC_RELAXED) == SHARE_BAD_ROW_MAX) {
 			char badmsg[64];
@@ -4741,8 +4785,24 @@ static void parse_method(sdata_t *sdata, stratum_instance_t *client,
 	 * most common messages will be shares so look for those first */
 	method = yyjson_mut_get_str(method_val);
 	if (likely(cmdmatch(method, "mining.submit") && client->authorised)) {
-		json_params_t *jp = create_yyjson_params(client_id, method_val, params_val, id_val);
+		json_params_t *jp;
 
+		/* FDCX: shares over SHARE_RATE_MAX a second are answered here and never queued */
+		if (unlikely(share_too_fast(client, time(NULL)))) {
+			yyjson_mut_doc *doc = yyjson_mut_doc_new(&ckyyalc);
+			yyjson_mut_val *root;
+
+			root = yyjson_mut_pack_val(doc, "{sns[isn]so}",
+				"result",
+				"error",
+				SHARE_ERR_CODE(SE_TOO_FAST),
+				SHARE_ERR(SE_TOO_FAST),
+				"id", id_val);
+			yyjson_mut_doc_set_root(doc, root);
+			stratum_add_yysend(sdata, doc, client_id, SM_SHARERESULT);
+			return;
+		}
+		jp = create_yyjson_params(client_id, method_val, params_val, id_val);
 		if (!stratifier_queue_share_work(jp))
 			discard_json_params(jp);
 		return;
@@ -5496,6 +5556,61 @@ static void lazy_drop_client(stratum_instance_t *client)
 	connector_drop_client(client->id);
 }
 
+/* FDCX: true when a user or worker record not connected is of no more use: not found for
+ * USER_IDLE_SECS and no share ever or none for USER_KEEP_SECS (its file is gone by then) */
+static bool record_unused(const time_t last_share, const time_t last_seen, const time_t now_t)
+{
+	return now_t - last_seen > USER_IDLE_SECS &&
+	       (!last_share || now_t - last_share > USER_KEEP_SECS);
+}
+
+/* FDCX: free the worker names and users nobody uses any more. Only statsupdate walks users
+ * without the instance lock and this runs in it; every other holder of a user or worker
+ * has a connected client on it or found it within USER_IDLE_SECS (last_seen). */
+static void prune_users(sdata_t *sdata)
+{
+	user_instance_t *user, *tmpuser;
+	time_t now_t = time(NULL);
+	int users = 0, workers = 0;
+
+	ck_wlock(&sdata->instance_lock);
+	HASH_ITER(hh, sdata->user_instances, user, tmpuser) {
+		worker_instance_t *worker, *tmpworker;
+		struct userwb *userwb, *tmpwb;
+
+		DL_FOREACH_SAFE(user->worker_instances, worker, tmpworker) {
+			if (worker->instance_count ||
+			    !record_unused(worker->last_share.tv_sec, worker->last_seen, now_t))
+				continue;
+			DL_DELETE(user->worker_instances, worker);
+			user->worker_records--;
+			free(worker->workername);
+			free(worker);
+			workers++;
+		}
+		/* note: a user with shares goes after statsupdate deleted its file */
+		if (user->clients || user->worker_instances ||
+		    (user->last_share.tv_sec && !user->file_removed) ||
+		    !record_unused(user->last_share.tv_sec, user->last_seen, now_t))
+			continue;
+		HASH_DEL(sdata->user_instances, user);
+		HASH_ITER(hh, user->userwbs, userwb, tmpwb) {
+			HASH_DEL(user->userwbs, userwb);
+			free(userwb->coinb2bin);
+			free(userwb->coinb2);
+			free(userwb);
+		}
+		free(user->secondaryuserid);
+		free(user);
+		users++;
+	}
+	ck_wunlock(&sdata->instance_lock);
+
+	if (users || workers)
+		LOGINFO("Freed %d users and %d worker names not in use for %d s, no share in %d days",
+			users, workers, USER_IDLE_SECS, USER_KEEP_SECS / 86400);
+}
+
 static void *statsupdate(void __maybe_unused *arg)
 {
 	sdata_t *sdata = fdcxpool.sdata;
@@ -5526,6 +5641,8 @@ static void *statsupdate(void __maybe_unused *arg)
 
 		tv_time(&now);
 		timersub(&now, &stats->start_time, &diff);
+
+		prune_users(sdata);
 
 		ck_wlock(&sdata->instance_lock);
 		/* Grab the first entry */

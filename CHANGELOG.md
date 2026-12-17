@@ -4,6 +4,15 @@ Notable changes in **fdcxpool** relative to upstream **ckpool** (© Con Kolivas,
 Upstream ckpool's own history is preserved verbatim in [ChangeLog](ChangeLog); this file
 records only what the FDCX fork adds, changes, and removes.
 
+## [1.1.1] - 2026-12-17
+
+### Changed
+- Workernames: at most 128 bytes without control characters, at most 1000 rig names per address
+- Users and rig names without a connection and without shares are freed from memory
+- Shares over the rate of a miner are answered before the share queue, stale shares count in a run of bad shares
+- `dropidle` 3600 in the example configs
+- Payout: wallet transactions are read page by page back to the last run
+
 ## [1.1.0] - 2026-12-15
 
 ### Added
